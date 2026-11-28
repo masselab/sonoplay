@@ -1,6 +1,6 @@
 import logging
 import math
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 
 from dotmap import DotMap
 from starlette.datastructures import QueryParams, URL
@@ -16,6 +16,23 @@ from utils import DEFAULT_AUDIO_MIME_TYPE, build_didl_lite_metadata, g, mime_typ
 UNLIMITED = math.inf
 
 MIN_QUEUE_GAP = 25
+
+
+class TrackInfoDict(TypedDict):
+    duration: int
+    key: str
+    ratingKey: str
+    containerKey: str
+    playQueueID: int | str
+    playQueueVersion: int
+    playQueueItemID: int | str
+    title: str | None
+    artist: str | None
+    album: str | None
+    thumb: str | None
+    art: str | None
+    grandparentThumb: str | None
+    parentThumb: str | None
 
 
 class PlayQueue:
@@ -57,7 +74,7 @@ class PlayQueue:
                         break
         return self.info
 
-    async def refresh_queue(self, playQueueID: Any) -> None:
+    async def refresh_queue(self, playQueueID: int | str) -> None:
         current_info = await self.get_info()
         if playQueueID != current_info.playQueueID:
             logger.debug("refresh to a different queue? %s -> %s", current_info.playQueueID, playQueueID)
@@ -130,7 +147,7 @@ class PlayQueue:
         info.playQueueSelectedItemOffset = offset
         info.playQueueSelectedItemID = selected_track.playQueueItemID
 
-    async def track(self, offset: int) -> Any:
+    async def track(self, offset: int) -> DotMap:
         if self.info is None:
             await self.get_info()
         total = await self.total_count()
@@ -153,13 +170,13 @@ class PlayQueue:
         tracks = await self.available_tracks()
         return tracks[local_offset]
 
-    async def selected_track(self) -> Any:
+    async def selected_track(self) -> DotMap:
         return await self.track(await self.selected_offset())
 
-    async def prev_track(self) -> Any:
+    async def prev_track(self) -> DotMap:
         return await self.next_track(reverse=True)
 
-    async def next_track(self, reverse: bool = False) -> Any:
+    async def next_track(self, reverse: bool = False) -> DotMap:
         direction = -1 if reverse else 1
         return await self.track(await self.selected_offset() + direction)
 
@@ -169,7 +186,7 @@ class PlayQueue:
                 await self.set_selected_offset(idx + (self.start_offset or 0))
                 break
 
-    def build_transcode_url(self, track: Any) -> str:
+    def build_transcode_url(self, track: DotMap) -> str:
         """
         Build a Plex transcode URL that Sonos can play.
         
@@ -226,7 +243,7 @@ class PlayQueue:
     def _build_stream_url(self, resource: str) -> str:
         return self.plex_lib.build_url(resource, token=True)
 
-    def url_for_track(self, track: Any, force_transcode: bool = False) -> str:
+    def url_for_track(self, track: DotMap, force_transcode: bool = False) -> str:
         """
         Get the URL for a track, using transcoding if needed.
         
@@ -243,7 +260,7 @@ class PlayQueue:
         
         return self._build_stream_url(track.Media[0].Part[0].key)
 
-    def _album_art_uri_for_track(self, track: Any) -> str | None:
+    def _album_art_uri_for_track(self, track: DotMap) -> str | None:
         """Return a full album art URL for the track, or None if unavailable."""
         artwork_path: str | None = None
         for attr in ("thumb", "parentThumb", "grandparentThumb", "art"):
@@ -263,7 +280,7 @@ class PlayQueue:
             return None
         return self.plex_lib.build_url(artwork_path, token=True)
 
-    def metadata_for_track(self, track: Any, url: str, force_transcode: bool = False) -> str:
+    def metadata_for_track(self, track: DotMap, url: str, force_transcode: bool = False) -> str:
         """
         Build DIDL-Lite CurrentURIMetaData for a track.
 
@@ -294,7 +311,7 @@ class PlayQueue:
             duration_ms=getattr(track, 'duration', None),
         )
 
-    def is_track_playable(self, track: Any) -> bool:
+    def is_track_playable(self, track: DotMap) -> bool:
         """
         Check if a track is playable based on bitrate/sample rate thresholds.
         Returns True if playable, False if it should be skipped.
@@ -345,7 +362,7 @@ class PlayQueue:
         current_info = await self.get_info()
         url = URL(self.plex_lib.build_url(self.container_key))
         url = url.remove_query_params(["center", "includeBefore", "includeAfter"])
-        args: dict[str, Any] = {'includeAfter': 0, 'includeBefore': 0}
+        args: dict[str, int | str] = {'includeAfter': 0, 'includeBefore': 0}
         if after:
             last_offset = self.last_offset
             total = await self.total_count()
@@ -374,9 +391,9 @@ class PlayQueue:
                 self.start_offset = max(0, self.start_offset - len(new_items))
         return len(new_items) > 0
 
-    async def available_tracks(self) -> list[Any]:
+    async def available_tracks(self) -> list[DotMap]:
         info = await self.get_info()
-        return info.Metadata
+        return list(info.Metadata)
 
     async def available_count(self) -> int:
         return len(await self.available_tracks())
@@ -387,7 +404,7 @@ class PlayQueue:
             return UNLIMITED
         return info.playQueueTotalCount
 
-    async def selected_item_id(self) -> Any:
+    async def selected_item_id(self) -> int | str:
         info = await self.get_info()
         return info.playQueueSelectedItemID
 
@@ -395,10 +412,10 @@ class PlayQueue:
         info = await self.get_info()
         return info.playQueueSelectedItemOffset
 
-    async def get_track_info(self) -> dict[str, Any]:
+    async def get_track_info(self) -> TrackInfoDict:
         info_obj = await self.get_info()
         track = await self.selected_track()
-        info = {
+        info: TrackInfoDict = {
             'duration': track.duration,
             'key': track.key,
             'ratingKey': track.ratingKey,

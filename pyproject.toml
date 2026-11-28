@@ -75,3 +75,7 @@ project-includes = [
 search-path = [".", "src"]
 python-version = "3.13"
 preset = "strict"
+
+[tool.pyrefly.errors]
+explicit-any = "error"
+implicit-any = "error"

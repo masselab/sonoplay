@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 from html import escape as xml_escape
 import re
-from typing import Any, Protocol
+from typing import Protocol
 
 import aiohttp
 from dotmap import DotMap
@@ -198,9 +198,9 @@ def _format_didl_duration(duration_ms: int | str | None) -> str | None:
 
 def build_didl_lite_metadata(
     *,
-    item_id: Any,
-    title: Any,
-    url: Any,
+    item_id: str | int | None,
+    title: str | None,
+    url: str | None,
     mime_type: str = DEFAULT_AUDIO_MIME_TYPE,
     upnp_class: str = "object.item.audioItem.musicTrack",
     artist: str | None = None,
@@ -209,7 +209,7 @@ def build_didl_lite_metadata(
     duration_ms: int | str | None = None,
 ) -> str:
     """Build a minimal DIDL-Lite document for use as CurrentURIMetaData."""
-    def esc(value: Any) -> str:
+    def esc(value: str | int | None) -> str:
         return xml_escape(str(value)) if value else ""
 
     duration_attr = ""
@@ -300,7 +300,7 @@ def timeline_poll_headers(device: PlexDeviceLike) -> dict[str, str]:
     }
 
 
-def extract_value(value: Any, default: Any = None) -> Any:
+def extract_value(value: object, default: object = None) -> object:
     if value is None:
         return default
     if isinstance(value, DotMap):
@@ -324,12 +324,12 @@ def extract_value(value: Any, default: Any = None) -> Any:
     return value
 
 
-def _extract_time_value(value: Any) -> str:
+def _extract_time_value(value: object) -> str:
     extracted = extract_value(value, default="00:00:00")
     return str(extracted)
 
 
-def parse_timedelta(value: Any) -> timedelta:
+def parse_timedelta(value: object) -> timedelta:
     s = _extract_time_value(value)
     if not s or s in ("NOT_IMPLEMENTED", "None"):
         return timedelta(0)

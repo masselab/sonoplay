@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import socket
-from typing import Any, cast
+from typing import cast
 
 from typing_extensions import override
 
@@ -32,7 +32,7 @@ def get_protocol(gdm: "PlexGDM") -> type[asyncio.DatagramProtocol]:
                                   (GDM_MULTICAST_ADDR, GDM_MULTICAST_PORT))
 
         @override
-        def datagram_received(self, data: bytes, addr: tuple[str | Any, int]) -> None:
+        def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
             if data.decode("utf8").startswith("M-SEARCH * HTTP/1."):
                 if addr[0] == "127.0.0.1":
                     return

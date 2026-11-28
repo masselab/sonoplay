@@ -27,7 +27,7 @@ from html import escape as xml_escape
 import asyncio
 import logging
 import time
-from typing import Any, Dict, List, NoReturn, Optional
+from typing import NoReturn, NotRequired, TypedDict
 
 import aiohttp
 from aiohttp import ClientConnectionError
@@ -56,12 +56,13 @@ from dlna import (
     update_virtual_device,
 )
 from dlna.dlna_device import DlnaDevice, NotARendererError
-from dlna.virtual.devices import VirtualDlnaDevice
+from dlna.virtual.devices import PhysicalDeviceSnapshotDict, VirtualDeviceSummaryDict, VirtualDlnaDevice
 from plex import pin_login
 from plex.adapters import adapter_by_device
 from plex.gdm import PlexGDM
 from plex.subscribe import sub_man
 from settings import settings
+from settings.datastore import JsonObject
 from utils import g, plex_server_response_headers, require_valid_uuid, timeline_poll_headers, xml2dict
 from version import VERSION
 
@@ -88,22 +89,123 @@ logger = logging.getLogger(__name__)
 
 class VirtualDeviceCreatePayload(BaseModel):
     name: str = Field(..., min_length=1)
-    member_uuids: List[str] = Field(..., min_length=1)
+    member_uuids: list[str] = Field(..., min_length=1)
 
 
 class VirtualDeviceUpdatePayload(BaseModel):
-    name: Optional[str] = Field(default=None, min_length=1)
-    member_uuids: Optional[List[str]] = Field(default=None, min_length=1)
+    name: str | None = Field(default=None, min_length=1)
+    member_uuids: list[str] | None = Field(default=None, min_length=1)
 
 
 class OnboardingStateUpdate(BaseModel):
-    completed: Optional[bool] = None
-    steps: Optional[Dict[str, Any]] = Field(default=None)
+    completed: bool | None = None
+    steps: JsonObject | None = Field(default=None)
 
 
 class AudioSettingsUpdate(BaseModel):
-    bitrate_kbps: Optional[int] = Field(default=None, ge=0, le=10000)
-    sample_rate_hz: Optional[int] = Field(default=None, ge=0, le=384000)
+    bitrate_kbps: int | None = Field(default=None, ge=0, le=10000)
+    sample_rate_hz: int | None = Field(default=None, ge=0, le=384000)
+
+
+class HealthDevicesDict(TypedDict):
+    physical: int
+    virtual: int
+
+
+class HealthResponseDict(TypedDict):
+    status: str
+    uptime_seconds: int
+    devices: HealthDevicesDict
+    subscribers: int
+    version: str
+
+
+class DisconnectResponseDict(TypedDict):
+    success: bool
+    devices_unlinked: int
+
+
+class VirtualDevicesResponseDict(TypedDict):
+    virtual_devices: list[VirtualDeviceSummaryDict]
+    physical_devices: list[PhysicalDeviceSnapshotDict]
+
+
+class OnboardingApiResponseDict(TypedDict):
+    enabled: bool
+    completed: bool
+    completed_at: str | None
+    steps: JsonObject
+    eligible: bool
+    stored_device_count: int
+    user_configured_device_count: int
+    virtual_device_count: int
+
+
+class AudioPresetItemDict(TypedDict):
+    value: int
+    label: str
+    description: str
+
+
+class AudioPresetsDict(TypedDict):
+    bitrate: list[AudioPresetItemDict]
+    sample_rate: list[AudioPresetItemDict]
+
+
+class AudioSettingsResponseDict(TypedDict):
+    bitrate_kbps: int | None
+    sample_rate_hz: int | None
+    presets: AudioPresetsDict
+
+
+class AudioSettingsUpdateResponseDict(TypedDict):
+    success: bool
+    bitrate_kbps: int | None
+    sample_rate_hz: int | None
+
+
+class PlexClientInfoDict(TypedDict):
+    protocol: str
+    address: str
+    port: int | str
+    machine_id: str
+
+
+class ApiTrackInfoDict(TypedDict):
+    title: str | None
+    artist: str | None
+    album: str | None
+    duration: int | None
+    key: str | None
+    ratingKey: str | None
+    grandparentKey: str | None
+    parentKey: str | None
+    grandparentRatingKey: str | None
+    parentRatingKey: str | None
+    plex_web_url: NotRequired[str]
+
+
+class ApiDeviceEntryDict(TypedDict):
+    uuid: str
+    name: str
+    ip: str
+    model: str
+    binded: bool
+    status: str
+    play_count: int
+    play_duration_ms: int
+    current_session_ms: int
+    elapsed_ms: int
+    current_track: ApiTrackInfoDict | None
+    artwork_urls: list[str]
+    plex_client: PlexClientInfoDict | None
+    pin: NotRequired[str]
+    pin_id: NotRequired[str]
+
+
+class ApiDevicesResponseDict(TypedDict):
+    devices: list[ApiDeviceEntryDict]
+    total_devices: int
 
 
 @asynccontextmanager
@@ -292,7 +394,7 @@ async def on_shutdown() -> None:
 
 
 @s.get("/health")
-async def health():
+async def health() -> HealthResponseDict:
     """Health check endpoint for monitoring."""
     virtual_devs = list_virtual_devices()
     return {
@@ -308,7 +410,7 @@ async def health():
 
 
 @s.get("/api/plex-status")
-async def plex_status():
+async def plex_status() -> dict[str, bool]:
     """Check if any device is connected to Plex."""
     # Check if any physical device has a Plex token
     for d in devices:
@@ -327,7 +429,7 @@ async def plex_status():
 
 
 @s.post("/api/plex-disconnect")
-async def api_plex_disconnect():
+async def api_plex_disconnect() -> DisconnectResponseDict:
     """Unlink all devices (physical and virtual) from Plex."""
     unlinked = 0
     for d in devices:
@@ -400,7 +502,7 @@ async def virtual_devices_page(request: Request) -> Response:
 
 
 @s.get("/api/virtual-devices")
-async def api_virtual_devices():
+async def api_virtual_devices() -> VirtualDevicesResponseDict:
     virtual_devices = await list_virtual_devices_with_summaries()
     physical_devices = await list_physical_device_snapshots()
     return {
@@ -410,7 +512,7 @@ async def api_virtual_devices():
 
 
 @s.get("/api/onboarding")
-async def api_get_onboarding_state():
+async def api_get_onboarding_state() -> OnboardingApiResponseDict:
     enabled = settings.enable_onboarding_wizard
     state = settings.datastore.get_onboarding_state()
     stored_devices = len(settings.datastore.get_all_device_uuids())
@@ -424,7 +526,7 @@ async def api_get_onboarding_state():
     )
     return {
         "enabled": enabled,
-        "completed": bool(state.get("completed", False)),
+        "completed": state["completed"],
         "completed_at": state.get("completed_at"),
         "steps": state.get("steps", {}),
         "eligible": eligible,
@@ -435,7 +537,7 @@ async def api_get_onboarding_state():
 
 
 @s.post("/api/onboarding")
-async def api_update_onboarding_state(payload: OnboardingStateUpdate):
+async def api_update_onboarding_state(payload: OnboardingStateUpdate) -> OnboardingApiResponseDict:
     if not settings.enable_onboarding_wizard:
         raise HTTPException(status_code=400, detail={"message": "Onboarding wizard disabled"})
 
@@ -464,7 +566,7 @@ async def api_update_onboarding_state(payload: OnboardingStateUpdate):
 
     return {
         "enabled": settings.enable_onboarding_wizard,
-        "completed": bool(state.get("completed", False)),
+        "completed": state["completed"],
         "completed_at": state.get("completed_at"),
         "steps": state.get("steps", {}),
         "eligible": eligible,
@@ -477,7 +579,7 @@ async def api_update_onboarding_state(payload: OnboardingStateUpdate):
 # ===================== Audio Settings API =====================
 
 @s.get("/api/audio-settings")
-async def api_get_audio_settings():
+async def api_get_audio_settings() -> AudioSettingsResponseDict:
     """Get current audio transcoding settings."""
     stored = settings.datastore.get_audio_settings()
     return {
@@ -506,7 +608,7 @@ async def api_get_audio_settings():
 
 
 @s.post("/api/audio-settings")
-async def api_update_audio_settings(payload: AudioSettingsUpdate):
+async def api_update_audio_settings(payload: AudioSettingsUpdate) -> AudioSettingsUpdateResponseDict:
     """Update audio transcoding settings."""
     settings.datastore.set_audio_settings(
         bitrate_kbps=payload.bitrate_kbps,
@@ -524,7 +626,7 @@ async def api_update_audio_settings(payload: AudioSettingsUpdate):
 
 
 @s.post("/api/virtual-devices")
-async def api_create_virtual_device(payload: VirtualDeviceCreatePayload):
+async def api_create_virtual_device(payload: VirtualDeviceCreatePayload) -> VirtualDeviceSummaryDict:
     try:
         summary = await create_virtual_device(payload.name.strip(), payload.member_uuids)
         logger.info(f"Virtual device created: {summary.get('name', 'unknown')} ({summary.get('uuid', 'unknown')})")
@@ -534,7 +636,7 @@ async def api_create_virtual_device(payload: VirtualDeviceCreatePayload):
 
 
 @s.put("/api/virtual-devices/{virtual_uuid}")
-async def api_update_virtual_device(virtual_uuid: str, payload: VirtualDeviceUpdatePayload):
+async def api_update_virtual_device(virtual_uuid: str, payload: VirtualDeviceUpdatePayload) -> VirtualDeviceSummaryDict:
     require_valid_uuid(virtual_uuid)
     if payload.name is None and payload.member_uuids is None:
         raise HTTPException(status_code=400, detail={"message": "No changes supplied"})
@@ -550,7 +652,7 @@ async def api_update_virtual_device(virtual_uuid: str, payload: VirtualDeviceUpd
 
 
 @s.delete("/api/virtual-devices/{virtual_uuid}", status_code=204)
-async def api_delete_virtual_device(virtual_uuid: str):
+async def api_delete_virtual_device(virtual_uuid: str) -> Response:
     require_valid_uuid(virtual_uuid)
     try:
         await delete_virtual_device(virtual_uuid)
@@ -561,19 +663,19 @@ async def api_delete_virtual_device(virtual_uuid: str):
 
 
 @s.get("/api/devices")
-async def api_devices(request: Request):
+async def api_devices(request: Request) -> ApiDevicesResponseDict:
     """API endpoint that returns device list with extended metadata including current track info."""
     await guess_host_ip(request)
-    devices_list = []
+    devices_list: list[ApiDeviceEntryDict] = []
     
     for d in devices:
         adapter = await adapter_by_device(d)
         stats = adapter.stats_snapshot()
         
         # Get current track info if available
-        current_track = None
-        artwork_urls = []
-        plex_client = None
+        current_track: ApiTrackInfoDict | None = None
+        artwork_urls: list[str] = []
+        plex_client: PlexClientInfoDict | None = None
         
         # Get Plex client info if available
         if adapter.plex_lib and adapter.plex_lib.address:
@@ -614,7 +716,7 @@ async def api_devices(request: Request):
                         full_url = plex_lib.build_url(url, token=True)
                         artwork_urls.append(full_url)
         
-        device_data = {
+        device_data: ApiDeviceEntryDict = {
             'uuid': d.uuid,
             'name': d.name,
             'ip': d.ip,
@@ -644,7 +746,7 @@ async def api_devices(request: Request):
     }
 
 
-@s.post("/")
+@s.post("/", response_model=None)
 async def link_device(
     request: Request,
     name: str | None = Form(default=None),
@@ -652,7 +754,7 @@ async def link_device(
     pin_id: str | None = Form(default=None),
     relink: str | None = Form(default=None),
     check_status: str | None = Form(default=None),
-) -> Any:
+) -> dict[str, str] | Response:
     require_valid_uuid(uuid)
     device = await get_device_by_uuid(uuid)
     if device is None:

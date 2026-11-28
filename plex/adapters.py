@@ -28,7 +28,7 @@ import math
 import random
 from threading import Thread, current_thread
 import time
-from typing import Any, Optional, TYPE_CHECKING
+from typing import Optional, Protocol, TYPE_CHECKING, TypedDict
 import weakref
 
 logger = logging.getLogger(__name__)
@@ -45,14 +45,95 @@ if TYPE_CHECKING:
     from dlna.dlna_device import DlnaDevice
     from dlna.virtual.devices import VirtualDlnaDevice
 
+
+class PlexLibInfoDict(TypedDict):
+    protocol: str
+    address: str
+    port: int | str
+    machineIdentifier: str
+
+
+class WaitStateChangeEntry(TypedDict):
+    event: asyncio.Event
+    interesting_fields: list[str] | None
+
+
+class TransportStateOverride(TypedDict):
+    state: str
+    current_uri: str
+
+
+class StatsSnapshotDict(TypedDict):
+    play_count: int
+    play_duration_ms: int
+    current_session_ms: int
+    status: str
+    ip: str
+
+
+class AdapterStateDict(TypedDict, total=False):
+    state: str | None
+    time: int
+    volume: int | None
+    mute: str
+    shuffle: int
+    repeat: int
+    duration: int
+    key: str
+    ratingKey: str
+    containerKey: str
+    playQueueID: int | str
+    playQueueVersion: int
+    playQueueItemID: int | str
+    title: str | None
+    artist: str | None
+    album: str | None
+    thumb: str | None
+    art: str | None
+    grandparentThumb: str | None
+    parentThumb: str | None
+    protocol: str
+    address: str
+    port: int | str
+    machineIdentifier: str
+    itemType: str
+
+
+PmsStateDict = TypedDict(
+    "PmsStateDict",
+    {
+        "state": str | None,
+        "ratingKey": str,
+        "key": str,
+        "time": int,
+        "duration": int,
+        "playQueueItemID": int | str,
+        "shuffle": int,
+        "repeat": int,
+        "containerKey": str,
+        "X-Plex-Token": str,
+    },
+    total=False,
+)
+
+
+class StateChangeCallback(Protocol):
+    def __call__(
+        self,
+        changed_state: DotMap,
+        *,
+        polled_transport: tuple[str, str] | None = None,
+    ) -> None: ...
+
+
 adapters: dict[str, "PlexDlnaAdapter"] = {}
 _adapters_lock = asyncio.Lock()
 
 _stats_io_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="stats-io")
 
 
-def _persist_stats(fn: Callable[..., Any], *args: Any) -> None:
-    _stats_io_executor.submit(fn, *args)
+def _persist_stats[**P, R](fn: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> None:
+    _stats_io_executor.submit(fn, *args, **kwargs)
 
 
 async def adapter_by_device(
@@ -151,11 +232,13 @@ class PlexLib:
         headers.setdefault("X-Plex-Provides", "player,pubsub-player")
         return headers
 
-    def get_info(self) -> dict[str, Any]:
-        return dict(protocol=self.protocol,
-                    address=self.address,
-                    port=self.port,
-                    machineIdentifier=self.machine_id)
+    def get_info(self) -> PlexLibInfoDict:
+        return {
+            "protocol": self.protocol,
+            "address": self.address,
+            "port": self.port,
+            "machineIdentifier": self.machine_id,
+        }
 
     def get_queue(self, container_key: str) -> PlayQueue:
         return PlayQueue(container_key, self)
@@ -173,7 +256,7 @@ class DlnaState:
     current_track_duration: int | None
     muted: bool | None
 
-    def __init__(self, adapter: "PlexDlnaAdapter", state_change_callback: Callable[..., Any] | None = None) -> None:
+    def __init__(self, adapter: "PlexDlnaAdapter", state_change_callback: StateChangeCallback | None = None) -> None:
         self.adapter = adapter
         self.dlna = adapter.dlna
         self._state: str | None = None
@@ -273,7 +356,7 @@ class DlnaState:
         if value:
             self._wakeup_loop()
 
-    def __setattr__(self, key: str, value: Any) -> None:
+    def __setattr__(self, key: str, value: object) -> None:
         if key in DlnaState.changing_attrs:
             old_value = self.__getattr__("_" + key)
             if old_value != value and self._changed_state is not None:
@@ -283,7 +366,7 @@ class DlnaState:
         else:
             object.__setattr__(self, key, value)
 
-    def __getattr__(self, item: str) -> Any:
+    def __getattr__(self, item: str) -> object:
         if item in DlnaState.changing_attrs:
             return object.__getattribute__(self, "_" + item)
         return object.__getattribute__(self, item)
@@ -316,7 +399,7 @@ class DlnaState:
         looping_event = getattr(self, "looping_wait_event", None)
         
         if running_loop is not None and not running_loop.is_closed():
-            def _wake():
+            def _wake() -> None:
                 if looping_event is not None:
                     looping_event.set()
             try:
@@ -393,11 +476,14 @@ class DlnaState:
         if volume and volume.result:
             volume_info = volume.result
             volume_value = extract_value(getattr(volume_info, 'CurrentVolume', None))
-            try:
-                volume_value = int(volume_value)
-            except (TypeError, ValueError):
-                volume_value = self.dlna.volume_min
-            self.volume = convert_volume(volume_value, self.dlna.volume_max, self.dlna.volume_min, 100, 0, 1)
+            if isinstance(volume_value, (int, float, str)):
+                try:
+                    parsed_volume = int(volume_value)
+                except (TypeError, ValueError):
+                    parsed_volume = self.dlna.volume_min
+            else:
+                parsed_volume = self.dlna.volume_min
+            self.volume = convert_volume(parsed_volume, self.dlna.volume_max, self.dlna.volume_min, 100, 0, 1)
         if muted and muted.result:
             muted_info = muted.result
             muted_value = extract_value(getattr(muted_info, 'CurrentMute', None))
@@ -405,7 +491,7 @@ class DlnaState:
                 muted_value = muted_value.lower() in ("1", "true", "yes")
             self.muted = bool(muted_value)
         changed_state = self.end_change_session()
-        if self.state_change_callback:
+        if self.state_change_callback and changed_state is not None:
             # State deltas omit unchanged fields. During a track switch, keep
             # the URI and transport state that this poll actually observed.
             if operation_id and operation_id == self.adapter._active_operation_id and polled_uri and polled_state:
@@ -539,10 +625,10 @@ class PlexDlnaAdapter:
         self.plex_bind_token = settings.get_token_for_uuid(self.dlna.uuid)
         self.no_notice = False
         self.loop = asyncio.get_running_loop()
-        self.wait_state_change_events: list[dict[str, Any]] = []
-        self.delay_stop_state_looping_task: asyncio.Task[Any] | None = None
+        self.wait_state_change_events: list[WaitStateChangeEntry] = []
+        self.delay_stop_state_looping_task: asyncio.Task[None] | None = None
         self.waiting_sub = 0
-        self.current_track_info: Any = None
+        self.current_track_info: DotMap | None = None
         stored_stats = settings.get_device_stats(self.dlna.uuid)
         self.stats_play_count: int = stored_stats.get('play_count', 0)
         self.stats_play_duration_ms: int = stored_stats.get('play_duration_ms', 0)
@@ -558,7 +644,7 @@ class PlexDlnaAdapter:
         self._active_operation_state_ready = False
         self._active_operation_state_confirmed = False
         self._active_operation_target_paused = False
-        self._transport_state_override: Optional[dict[str, Any]] = None
+        self._transport_state_override: TransportStateOverride | None = None
         self._transport_settle_timeout = 6.0
         self._transport_max_attempts = 3
         self._suppress_auto_next = False
@@ -576,7 +662,7 @@ class PlexDlnaAdapter:
         self._pending_volume: int | None = None
         self._plex_tv_task: asyncio.Task[None] | None = None
 
-    async def _with_no_notice(self, coro: Awaitable[Any]) -> None:
+    async def _with_no_notice(self, coro: Awaitable[None]) -> None:
         """Wrap a coroutine so no_notice is True while it runs on the main loop."""
         self.no_notice = True
         try:
@@ -711,7 +797,7 @@ class PlexDlnaAdapter:
         self._in_false_stop_recovery = True
         
         # Schedule recovery: replay the current track
-        async def recover_playback():
+        async def recover_playback() -> None:
             try:
                 if self.queue is not None:
                     logger.info("%s recovery: replaying current track", self.dlna.name)
@@ -900,7 +986,7 @@ class PlexDlnaAdapter:
             matched = not fields
             if not matched:
                 matched = any(f in changed_state.keys() for f in fields)
-            if not matched and "elapsed_jump" in fields:
+            if not matched and fields and "elapsed_jump" in fields:
                 matched = "elapsed" in changed_state and \
                     not (0 <= changed_state.elapsed - changed_state.old.elapsed <= 1000)
             if matched:
@@ -917,7 +1003,7 @@ class PlexDlnaAdapter:
     ) -> None:
         self.state.touch_access_time()
         event = asyncio.Event()
-        entry = dict(event=event, interesting_fields=interesting_fields)
+        entry: WaitStateChangeEntry = {"event": event, "interesting_fields": interesting_fields}
         self.wait_state_change_events.append(entry)
         if len(self.wait_state_change_events) > 3:
             # Evict the OLDEST waiter, not the entry we just appended —
@@ -934,7 +1020,7 @@ class PlexDlnaAdapter:
             if entry in self.wait_state_change_events:
                 self.wait_state_change_events.remove(entry)
 
-    def _normalize_state(self, value: Any) -> str | None:
+    def _normalize_state(self, value: object) -> str | None:
         state_value = extract_value(value)
         if isinstance(state_value, str):
             return state_value.upper()
@@ -965,7 +1051,7 @@ class PlexDlnaAdapter:
             status = "playing" if current_state == "PLAYING" else "online"
             _persist_stats(settings.mark_device_status, self.dlna.uuid, status)
 
-    def stats_snapshot(self) -> dict[str, Any]:
+    def stats_snapshot(self) -> StatsSnapshotDict:
         session_start = self.stats_session_start
         playing = session_start is not None and self._normalize_state(self.state.state) == "PLAYING"
         current_session_ms = 0
@@ -1227,8 +1313,10 @@ class PlexDlnaAdapter:
 
     async def get_volume(self) -> int:
         volume = await self.dlna.GetVolume()
-        volume = int(volume.CurrentVolume)
-        return convert_volume(volume, self.dlna.volume_max, self.dlna.volume_min, 100, 0, 1)
+        if volume is None:
+            return 0
+        volume_val = int(volume.CurrentVolume)
+        return convert_volume(volume_val, self.dlna.volume_max, self.dlna.volume_min, 100, 0, 1)
 
     _REQUESTED_VOLUME_GRACE = 5.0
 
@@ -1266,8 +1354,10 @@ class PlexDlnaAdapter:
         self._requested_volume_until = time.monotonic() + self._REQUESTED_VOLUME_GRACE
         self.state.check_all_next_loop = True
 
-    async def is_muted(self) -> Any:
+    async def is_muted(self) -> str | bool | int | None:
         mute = await self.dlna.GetMute()
+        if mute is None:
+            return None
         return mute.CurrentMute
 
     def start_plex_tv_notify(self) -> None:
@@ -1342,21 +1432,32 @@ class PlexDlnaAdapter:
             return "playing"
         return None
 
-    async def get_pms_state(self) -> dict[str, Any] | None:
+    async def get_pms_state(self) -> PmsStateDict | None:
         if self.state is None:
             return None
         d = await self.get_state()
-        keys = ['state', 'ratingKey', 'key', 'time', 'duration', 'playQueueItemID', 'shuffle', 'repeat', 'containerKey']
-        not_wanted_keys = []
-        for k, _ in d.items():
-            if k not in keys:
-                not_wanted_keys.append(k)
-        for k in not_wanted_keys:
-            del d[k]
-        d['X-Plex-Token'] = self.plex_lib.token
-        return d
+        pms_state: PmsStateDict = {"X-Plex-Token": self.plex_lib.token}
+        if "state" in d:
+            pms_state["state"] = d["state"]
+        if "ratingKey" in d:
+            pms_state["ratingKey"] = d["ratingKey"]
+        if "key" in d:
+            pms_state["key"] = d["key"]
+        if "time" in d:
+            pms_state["time"] = d["time"]
+        if "duration" in d:
+            pms_state["duration"] = d["duration"]
+        if "playQueueItemID" in d:
+            pms_state["playQueueItemID"] = d["playQueueItemID"]
+        if "shuffle" in d:
+            pms_state["shuffle"] = d["shuffle"]
+        if "repeat" in d:
+            pms_state["repeat"] = d["repeat"]
+        if "containerKey" in d:
+            pms_state["containerKey"] = d["containerKey"]
+        return pms_state
 
-    async def get_state(self) -> dict[str, Any]:
+    async def get_state(self) -> AdapterStateDict:
         if self.state is None or self.state.state in ("STOPPED", "NO_MEDIA_PRESENT", None) or self.queue is None:
             return {}
         lib_info = self.plex_lib.get_info()
@@ -1367,22 +1468,38 @@ class PlexDlnaAdapter:
         time = self.state.elapsed
         volume = self._reported_volume()
         mute = "1" if self.state.muted else "0"
-        state = {
+        state: AdapterStateDict = {
             'state': self.plex_state,
             'time': time,
             'volume': volume,
             'mute': mute,
             'shuffle': shuffle,
-            'repeat': self.queue.repeat
+            'repeat': self.queue.repeat,
+            'duration': track_info['duration'],
+            'key': track_info['key'],
+            'ratingKey': track_info['ratingKey'],
+            'containerKey': track_info['containerKey'],
+            'playQueueID': track_info['playQueueID'],
+            'playQueueVersion': track_info['playQueueVersion'],
+            'playQueueItemID': track_info['playQueueItemID'],
+            'title': track_info['title'],
+            'artist': track_info['artist'],
+            'album': track_info['album'],
+            'thumb': track_info['thumb'],
+            'art': track_info['art'],
+            'grandparentThumb': track_info['grandparentThumb'],
+            'parentThumb': track_info['parentThumb'],
+            'protocol': lib_info['protocol'],
+            'address': lib_info['address'],
+            'port': lib_info['port'],
+            'machineIdentifier': lib_info['machineIdentifier'],
         }
-        state.update(track_info)
-        state.update(lib_info)
         if self._transport_state_override:
             state['state'] = 'paused' if self._active_operation_target_paused else 'playing'
             state['time'] = 0
         return state
 
-    def __del__(self):
+    def __del__(self) -> None:
         state = getattr(self, "state", None)
         if state is not None:
             state._thread_should_stop = True

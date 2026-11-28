@@ -1,3 +1,4 @@
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from html import escape as xml_escape
 import re
@@ -305,7 +306,11 @@ def timeline_poll_headers(device: PlexDeviceLike) -> dict[str, str]:
     }
 
 
-def extract_value(value: object, default: object = None) -> object:
+type XmlScalar = str | int | float | bool
+type XmlValue = XmlScalar | None | DotMap | Mapping[str, XmlValue] | Sequence[XmlValue]
+
+
+def extract_value[T: XmlValue](value: XmlValue, default: T | None = None) -> XmlValue | T:
     if value is None:
         return default
     if isinstance(value, DotMap):
@@ -329,12 +334,12 @@ def extract_value(value: object, default: object = None) -> object:
     return value
 
 
-def _extract_time_value(value: object) -> str:
+def _extract_time_value(value: XmlValue) -> str:
     extracted = extract_value(value, default="00:00:00")
     return str(extracted)
 
 
-def parse_timedelta(value: object) -> timedelta:
+def parse_timedelta(value: XmlValue) -> timedelta:
     s = _extract_time_value(value)
     if not s or s in ("NOT_IMPLEMENTED", "None"):
         return timedelta(0)

@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 _data_lock = threading.RLock()
 
 
-def atomic_write_json(path: Path, data: Mapping[str, object]) -> None:
+def atomic_write_json[V: "JsonValue"](path: Path, data: Mapping[str, V]) -> None:
     """Write JSON data atomically using temp file + rename.
     
     This prevents data corruption if the process is killed or crashes

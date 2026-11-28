@@ -39,7 +39,7 @@ from starlette.datastructures import QueryParams
 
 from plex.play_queue import PlayQueue
 from settings import settings
-from utils import convert_volume, extract_value, g, parse_timedelta, pms_header
+from utils import XmlValue, convert_volume, extract_value, g, parse_timedelta, pms_header
 
 if TYPE_CHECKING:
     from dlna.dlna_device import DlnaDevice
@@ -249,12 +249,6 @@ class PlexLib:
 
 class DlnaState:
     changing_attrs = ("state", "volume", "elapsed", "current_uri", "current_track_duration", "muted")
-    state: str | None
-    volume: int | None
-    elapsed: int
-    current_uri: str | None
-    current_track_duration: int | None
-    muted: bool | None
 
     def __init__(self, adapter: "PlexDlnaAdapter", state_change_callback: StateChangeCallback | None = None) -> None:
         self.adapter = adapter
@@ -356,20 +350,64 @@ class DlnaState:
         if value:
             self._wakeup_loop()
 
-    def __setattr__(self, key: str, value: object) -> None:
-        if key in DlnaState.changing_attrs:
-            old_value = self.__getattr__("_" + key)
-            if old_value != value and self._changed_state is not None:
-                self._changed_state[key] = value
-                self._changed_state.old[key] = old_value
-            object.__setattr__(self, "_" + key, value)
-        else:
-            object.__setattr__(self, key, value)
+    def _record_change[T](self, key: str, old_value: T, value: T) -> None:
+        if old_value != value and self._changed_state is not None:
+            self._changed_state[key] = value
+            self._changed_state.old[key] = old_value
 
-    def __getattr__(self, item: str) -> object:
-        if item in DlnaState.changing_attrs:
-            return object.__getattribute__(self, "_" + item)
-        return object.__getattribute__(self, item)
+    @property
+    def state(self) -> str | None:
+        return self._state
+
+    @state.setter
+    def state(self, value: str | None) -> None:
+        self._record_change("state", self._state, value)
+        self._state = value
+
+    @property
+    def volume(self) -> int | None:
+        return self._volume
+
+    @volume.setter
+    def volume(self, value: int | None) -> None:
+        self._record_change("volume", self._volume, value)
+        self._volume = value
+
+    @property
+    def elapsed(self) -> int:
+        return self._elapsed
+
+    @elapsed.setter
+    def elapsed(self, value: int) -> None:
+        self._record_change("elapsed", self._elapsed, value)
+        self._elapsed = value
+
+    @property
+    def current_uri(self) -> str | None:
+        return self._current_uri
+
+    @current_uri.setter
+    def current_uri(self, value: str | None) -> None:
+        self._record_change("current_uri", self._current_uri, value)
+        self._current_uri = value
+
+    @property
+    def current_track_duration(self) -> int | None:
+        return self._current_track_duration
+
+    @current_track_duration.setter
+    def current_track_duration(self, value: int | None) -> None:
+        self._record_change("current_track_duration", self._current_track_duration, value)
+        self._current_track_duration = value
+
+    @property
+    def muted(self) -> bool | None:
+        return self._muted
+
+    @muted.setter
+    def muted(self, value: bool | None) -> None:
+        self._record_change("muted", self._muted, value)
+        self._muted = value
 
     def touch_access_time(self) -> None:
         """Explicitly mark that a client is actively using this device's state.
@@ -1020,7 +1058,7 @@ class PlexDlnaAdapter:
             if entry in self.wait_state_change_events:
                 self.wait_state_change_events.remove(entry)
 
-    def _normalize_state(self, value: object) -> str | None:
+    def _normalize_state(self, value: XmlValue) -> str | None:
         state_value = extract_value(value)
         if isinstance(state_value, str):
             return state_value.upper()

@@ -10,7 +10,7 @@
 # (at your option) any later version.
 
 import asyncio
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 import json
 import logging
 import uuid
@@ -24,7 +24,9 @@ from dotmap import DotMap
 
 logger = logging.getLogger(__name__)
 
+from dlna.dlna_device import ActionFieldValue
 from settings import settings
+from settings.datastore import JsonValue
 from utils import convert_volume, extract_value
 
 if TYPE_CHECKING:  # pragma: no cover - type checking only
@@ -191,7 +193,7 @@ def _store_path() -> Path:
     return base.joinpath("virtual_devices.json")
 
 
-def _as_int(value: object, default: int) -> int:
+def _as_int(value: JsonValue, default: int) -> int:
     if isinstance(value, bool):
         return default
     if isinstance(value, int):
@@ -201,7 +203,7 @@ def _as_int(value: object, default: int) -> int:
     return default
 
 
-def _parse_volume_meta(raw: object) -> VolumeMetaDict | None:
+def _parse_volume_meta(raw: JsonValue | VolumeMetaDict) -> VolumeMetaDict | None:
     if not isinstance(raw, Mapping):
         return None
     return VolumeMetaDict(
@@ -211,14 +213,14 @@ def _parse_volume_meta(raw: object) -> VolumeMetaDict | None:
     )
 
 
-def _parse_members_snapshot(raw: object) -> dict[str, MemberSnapshotDict] | None:
+def _parse_members_snapshot(raw: JsonValue | Mapping[str, MemberSnapshotDict]) -> dict[str, MemberSnapshotDict] | None:
     if not isinstance(raw, Mapping):
         return None
     snapshots: dict[str, MemberSnapshotDict] = {}
     for member_uuid, item in raw.items():
         if not isinstance(item, Mapping):
             continue
-        snapshots[str(member_uuid)] = MemberSnapshotDict(
+        snapshots[member_uuid] = MemberSnapshotDict(
             name=str(item.get("name", "")),
             ip=str(item.get("ip", "")),
             model=str(item.get("model", "")),
@@ -227,7 +229,7 @@ def _parse_members_snapshot(raw: object) -> dict[str, MemberSnapshotDict] | None
     return snapshots
 
 
-def _parse_metadata(raw: object) -> VirtualDeviceMetadataDict:
+def _parse_metadata(raw: JsonValue | VirtualDeviceMetadataDict) -> VirtualDeviceMetadataDict:
     if not isinstance(raw, Mapping):
         return VirtualDeviceMetadataDict()
     metadata = VirtualDeviceMetadataDict()
@@ -249,14 +251,14 @@ def _parse_metadata(raw: object) -> VirtualDeviceMetadataDict:
     return metadata
 
 
-def _parse_member_capabilities(raw: object) -> dict[str, MemberCapabilityDict]:
+def _parse_member_capabilities(raw: JsonValue | Mapping[str, MemberCapabilityDict]) -> dict[str, MemberCapabilityDict]:
     if not isinstance(raw, Mapping):
         return {}
     caps: dict[str, MemberCapabilityDict] = {}
     for member_uuid, item in raw.items():
         if not isinstance(item, Mapping):
             continue
-        caps[str(member_uuid)] = MemberCapabilityDict(
+        caps[member_uuid] = MemberCapabilityDict(
             volume_min=_as_int(item.get("volume_min"), 0),
             volume_max=_as_int(item.get("volume_max"), 100),
             volume_step=_as_int(item.get("volume_step"), 1),
@@ -313,7 +315,7 @@ class VirtualDeviceDefinition:
     member_capabilities: dict[str, MemberCapabilityDict] = field(default_factory=dict)
 
     @classmethod
-    def from_dict(cls, payload: Mapping[str, object]) -> "VirtualDeviceDefinition":
+    def from_dict(cls, payload: Mapping[str, JsonValue] | VirtualDeviceDefDict) -> "VirtualDeviceDefinition":
         raw_members = payload.get("member_uuids", [])
         member_uuids = [str(m) for m in raw_members] if isinstance(raw_members, Iterable) and not isinstance(raw_members, (str, bytes)) else []
         return cls(
@@ -470,7 +472,7 @@ class VirtualDlnaDevice:
     def _filter_active_devices(self, devices: Iterable["DlnaDevice"]) -> list["DlnaDevice"]:
         return [device for device in devices if not self._is_member_suspended(device.uuid)]
 
-    def _summarize_result(self, result: object) -> str:
+    def _summarize_result(self, result: DotMap | str | int | float | bool | None) -> str:
         if isinstance(result, DotMap):
             keys = list(result.keys())[:5]
             return f"DotMap keys={keys}"
@@ -480,7 +482,11 @@ class VirtualDlnaDevice:
             return "None"
         return f"{type(result).__name__}"
 
-    async def _fan_out(self, method_name: str, *args: object, **kwargs: object) -> object:
+    async def _fan_out[T: DotMap | str | int | float | bool | None](
+        self,
+        method_name: str,
+        call: Callable[["DlnaDevice"], Awaitable[T]],
+    ) -> T | None:
         from plex.adapters import adapter_by_device  # local import to avoid cycle
         
         resolved, _ = await self._resolve_members()
@@ -516,16 +522,10 @@ class VirtualDlnaDevice:
 
         try:
             # Helper to call method on a single device with logging
-            async def call_member(
-                device: "DlnaDevice",
-                method_name: str,
-                *args: object,
-                **kwargs: object,
-            ) -> object:
-                method = getattr(device, method_name)
+            async def call_member(device: "DlnaDevice") -> T:
                 logger.debug("virtual group %s: %s start for member %s", self.name, method_name, device.name)
                 try:
-                    result = await method(*args, **kwargs)
+                    result = await call(device)
                     summary = self._summarize_result(result)
                     logger.debug(
                         "virtual group %s: %s success for member %s -> %s",
@@ -541,16 +541,16 @@ class VirtualDlnaDevice:
 
             # Fan out to all members in parallel
             tasks = [
-                call_member(device, method_name, *args, **kwargs)
+                call_member(device)
                 for device in active_devices
             ]
             results = await asyncio.gather(*tasks, return_exceptions=True)
 
             # Extract first success, track last exception
-            first_success = None
-            last_exception = None
+            first_success: T | None = None
+            last_exception: BaseException | None = None
             for result in results:
-                if isinstance(result, Exception):
+                if isinstance(result, BaseException):
                     last_exception = result
                 elif first_success is None:
                     first_success = result
@@ -562,12 +562,14 @@ class VirtualDlnaDevice:
                 adapter._controlled_by_virtual_device = previous
         return first_success
 
-    async def _aggregate_first(self, method_name: str, *args: object, **kwargs: object) -> DotMap | None:
+    async def _aggregate_first(
+        self,
+        call: Callable[["DlnaDevice"], Awaitable[DotMap | None]],
+    ) -> DotMap | None:
         resolved, _ = await self._resolve_members()
         for device in resolved:
             try:
-                method = getattr(device, method_name)
-                result = await method(*args, **kwargs)
+                result = await call(device)
                 if isinstance(result, DotMap):
                     return result
             except Exception:
@@ -586,9 +588,9 @@ class VirtualDlnaDevice:
     # ------------------------------------------------------------------
     async def SetAVTransportURI(
         self,
-        data: SetAVTransportURIPayload | Mapping[str, object] | str,
+        data: SetAVTransportURIPayload | Mapping[str, ActionFieldValue] | str,
         client: aiohttp.ClientSession | None = None,
-    ) -> object:
+    ) -> DotMap | None:
         from plex.adapters import adapter_by_device  # local import to avoid cycle
 
         # Accept either a dict (CurrentURI + CurrentURIMetaData, the form used by
@@ -641,8 +643,10 @@ class VirtualDlnaDevice:
             self._active_target_uri = uri
             return await self._fan_out(
                 "SetAVTransportURI",
-                {"CurrentURI": uri, "CurrentURIMetaData": metadata},
-                client=client,
+                lambda device: device.SetAVTransportURI(
+                    {"CurrentURI": uri, "CurrentURIMetaData": metadata},
+                    client=client,
+                ),
             )
         except Exception:
             self._is_actively_playing = False
@@ -650,24 +654,24 @@ class VirtualDlnaDevice:
             self._release_all_control()
             raise
 
-    async def Play(self, client: aiohttp.ClientSession | None = None) -> object:
+    async def Play(self, client: aiohttp.ClientSession | None = None) -> DotMap | None:
         self._is_actively_playing = True  # Virtual device is being commanded to play
-        return await self._fan_out("Play", client=client)
+        return await self._fan_out("Play", lambda device: device.Play(client=client))
 
-    async def Stop(self, client: aiohttp.ClientSession | None = None) -> object:
+    async def Stop(self, client: aiohttp.ClientSession | None = None) -> DotMap | None:
         self._is_actively_playing = False  # Virtual device is being stopped
         self._active_target_uri = None
         try:
-            return await self._fan_out("Stop", client=client)
+            return await self._fan_out("Stop", lambda device: device.Stop(client=client))
         finally:
             self._release_all_control()
 
-    async def Pause(self, client: aiohttp.ClientSession | None = None) -> object:
+    async def Pause(self, client: aiohttp.ClientSession | None = None) -> DotMap | None:
         self._is_actively_playing = False  # Virtual device is being paused
-        return await self._fan_out("Pause", client=client)
+        return await self._fan_out("Pause", lambda device: device.Pause(client=client))
 
-    async def Seek(self, position: str, client: aiohttp.ClientSession | None = None) -> object:
-        return await self._fan_out("Seek", position, client=client)
+    async def Seek(self, position: str, client: aiohttp.ClientSession | None = None) -> DotMap | None:
+        return await self._fan_out("Seek", lambda device: device.Seek(position, client=client))
 
     async def SetVolume(self, volume_value: int, client: aiohttp.ClientSession | None = None) -> bool:
         from plex.adapters import adapter_by_device  # local import to avoid cycle
@@ -770,7 +774,7 @@ class VirtualDlnaDevice:
         adapter = await adapter_by_device(self)
         override_state = getattr(adapter, "_transport_state_override", None)
         expected_uri = self._active_target_uri
-        info = await self._aggregate_first("GetTransportInfo", client=client)
+        info = await self._aggregate_first(lambda device: device.GetTransportInfo(client=client))
 
         state_val: str | None = None
         if info is not None:
@@ -833,7 +837,7 @@ class VirtualDlnaDevice:
                 TrackURI=current_uri or "",
             )
 
-        info = await self._aggregate_first("GetPositionInfo", client=client)
+        info = await self._aggregate_first(lambda device: device.GetPositionInfo(client=client))
         if info is None:
             return DotMap(
                 RelTime="00:00:00",

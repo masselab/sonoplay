@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 from plex.adapters import remove_adapter
-from utils import xml2dict, escape_bare_ampersands, UPNP_RC_SERVICE_TYPE, UPNP_AVT_SERVICE_TYPE, g, extract_value
+from utils import xml2dict, escape_bare_ampersands, UPNP_RC_SERVICE_TYPE, UPNP_AVT_SERVICE_TYPE, g, extract_value, XmlValue
 from dlna.discover import guess_local_ip
 from settings import settings
 
@@ -57,7 +57,12 @@ DEFAULT_ACTION_DATA: dict[str, str | int] = {
     "Speed": 1
 }
 
-type ActionDataInput = Mapping[str, object] | str | int | float | bool | None
+type ActionFieldValue = str | int | float | bool | None
+type ActionDataInput = Mapping[str, ActionFieldValue] | ActionFieldValue
+
+
+class _SubscribeToken:
+    pass
 
 ERROR_COUNT_TO_REMOVE = 20
 MAX_RETRIES = 3
@@ -166,7 +171,7 @@ async def remove_device(uuid: str) -> bool:
         return False
 
 
-def as_text(value: object, default: object = "") -> str:
+def as_text(value: XmlValue, default: str | int | float | bool = "") -> str:
     extracted = extract_value(value, default)
     if extracted is None:
         return str(default)
@@ -175,7 +180,7 @@ def as_text(value: object, default: object = "") -> str:
 
 class DlnaDeviceService:
 
-    def __init__(self, service_dict: Mapping[str, object], device: "DlnaDevice") -> None:
+    def __init__(self, service_dict: Mapping[str, XmlValue], device: "DlnaDevice") -> None:
         self.service_type = as_text(service_dict.get('serviceType'))
         control_url = as_text(service_dict.get('controlURL'))
         event_url = as_text(service_dict.get('eventSubURL'))
@@ -186,7 +191,7 @@ class DlnaDeviceService:
         self.urn = self.service_type
         self.device = device
         self.subscribed = False
-        self.subscribe_loop_token: object | None = None
+        self.subscribe_loop_token: _SubscribeToken | None = None
         self._spec_info: DotMap | None = None
         self.next_subscribe_call_time: datetime | None = None
         self._subscription_expiry: datetime | None = None
@@ -194,7 +199,7 @@ class DlnaDeviceService:
         self._last_errors: dict[str, str] = {}
         self._subscribe_failing = False
 
-    def payload_from_template(self, action: str, data: Mapping[str, object]) -> str:
+    def payload_from_template(self, action: str, data: Mapping[str, ActionFieldValue]) -> str:
         fields = ''
         for tag, value in data.items():
             escaped_value = xml_escape(as_text(value))
@@ -266,7 +271,7 @@ class DlnaDeviceService:
         if action_spec is None:
             raise Exception(f"No such action {action}, {self.service_type}")
 
-        payload_data: dict[str, object] = dict(data) if isinstance(data, Mapping) else {}
+        payload_data: dict[str, ActionFieldValue] = dict(data) if isinstance(data, Mapping) else {}
         if action_spec.argumentList.argument:
             args: list[DotMap]
             if isinstance(action_spec.argumentList.argument, list):
@@ -486,8 +491,8 @@ class DlnaDevice:
                 renderer_name = None
 
                 def register_service(
-                    service: Mapping[str, object],
-                    source_device: Mapping[str, object] | None = None,
+                    service: Mapping[str, XmlValue],
+                    source_device: Mapping[str, XmlValue] | None = None,
                 ) -> None:
                     nonlocal renderer_name
                     service_type = as_text(service.get('serviceType'))
@@ -504,11 +509,11 @@ class DlnaDevice:
                     if normalized_type not in self.services:
                         self.services[normalized_type] = DlnaDeviceService(service, self)
 
-                def walk_device(dev_section: Mapping[str, object]) -> None:
+                def walk_device(dev_section: Mapping[str, XmlValue]) -> None:
                     service_block = dev_section.get('serviceList', {})
                     raw_services = service_block.get('service') if isinstance(service_block, Mapping) else None
                     if raw_services is None:
-                        service_list: list[Mapping[str, object]] = []
+                        service_list: list[Mapping[str, XmlValue]] = []
                     elif isinstance(raw_services, (list, tuple)):
                         service_list = [s for s in raw_services if isinstance(s, Mapping)]
                     elif isinstance(raw_services, Mapping):
@@ -521,7 +526,7 @@ class DlnaDevice:
                     device_block = dev_section.get('deviceList', {})
                     raw_children = device_block.get('device') if isinstance(device_block, Mapping) else None
                     if raw_children is None:
-                        child_devices: list[Mapping[str, object]] = []
+                        child_devices: list[Mapping[str, XmlValue]] = []
                     elif isinstance(raw_children, (list, tuple)):
                         child_devices = [c for c in raw_children if isinstance(c, Mapping)]
                     elif isinstance(raw_children, Mapping):
@@ -567,7 +572,7 @@ class DlnaDevice:
         client: aiohttp.ClientSession | None = None,
     ) -> DotMap | None:
         if data is None:
-            empty_data: dict[str, object] = {}
+            empty_data: dict[str, ActionFieldValue] = {}
             data = empty_data
         await self.get_data()
         service = None
@@ -641,7 +646,7 @@ class DlnaDevice:
         if service is None or service.subscribed:
             return
         service.subscribed = True
-        token = object()
+        token = _SubscribeToken()
         service.subscribe_loop_token = token
         last_error: str | None = None
 

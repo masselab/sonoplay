@@ -101,7 +101,7 @@ def _get_builtin_quirks(manufacturer: str | None, model: str | None) -> DeviceQu
     return quirks
 
 
-def _get_user_quirks(uuid: str) -> Mapping[str, object]:
+def _get_user_quirks(uuid: str) -> Mapping[str, "JsonValue"]:
     """Get user-configured quirks for device from settings."""
     from settings import settings
     data = settings.load_data()
@@ -112,7 +112,7 @@ def _get_user_quirks(uuid: str) -> Mapping[str, object]:
     return quirks if isinstance(quirks, Mapping) else {}
 
 
-def _validate_quirks(quirks: Mapping[str, object] | DeviceQuirksInput) -> DeviceQuirksInput:
+def _validate_quirks(quirks: Mapping[str, "JsonValue"] | DeviceQuirksInput) -> DeviceQuirksInput:
     """Validate and sanitize quirk values."""
     validated: DeviceQuirksInput = {}
     for key, value in quirks.items():

@@ -78,7 +78,7 @@ def get_protocol(discover: "DlnaDiscover") -> type[asyncio.DatagramProtocol]:
                 await asyncio.sleep(SEND_INTERVAL_SECS)
 
         @override
-        def datagram_received(self, data: bytes, addr: tuple[str | object, int]) -> None:
+        def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
             try:
                 info = [a.split(":", 1)
                         for a in data.decode("UTF-8").split("\r\n")[1:]]
@@ -107,7 +107,7 @@ def get_protocol(discover: "DlnaDiscover") -> type[asyncio.DatagramProtocol]:
 
 class DlnaDiscover:
 
-    def __init__(self, new_device_callback: Callable[[str], Awaitable[object]]) -> None:
+    def __init__(self, new_device_callback: Callable[[str], Awaitable[None]]) -> None:
         self.new_device_callback = new_device_callback
         self.protocol: asyncio.DatagramProtocol | None = None
         self.socket: socket.socket | None = None

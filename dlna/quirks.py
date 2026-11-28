@@ -11,7 +11,7 @@ Sources:
 from collections.abc import Mapping
 import logging
 import re
-from typing import TYPE_CHECKING, Protocol, TypedDict, cast
+from typing import TYPE_CHECKING, Protocol, TypedDict
 
 if TYPE_CHECKING:
     from settings import JsonValue, settings
@@ -112,7 +112,7 @@ def _get_user_quirks(uuid: str) -> Mapping[str, object]:
     return quirks if isinstance(quirks, Mapping) else {}
 
 
-def _validate_quirks(quirks: Mapping[str, object]) -> DeviceQuirksInput:
+def _validate_quirks(quirks: Mapping[str, object] | DeviceQuirksInput) -> DeviceQuirksInput:
     """Validate and sanitize quirk values."""
     validated: DeviceQuirksInput = {}
     for key, value in quirks.items():
@@ -172,7 +172,7 @@ def get_device_quirks(device: QuirkDeviceLike) -> DeviceQuirksDict:
         manufacturer if isinstance(manufacturer, str) else None,
         model if isinstance(model, str) else None,
     )
-    quirks.update(_validate_quirks(cast(Mapping[str, object], builtin)))
+    quirks.update(_validate_quirks(builtin))
     
     # Apply user overrides
     if isinstance(uuid, str) and uuid:

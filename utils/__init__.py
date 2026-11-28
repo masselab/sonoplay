@@ -1,13 +1,18 @@
 from datetime import datetime, timedelta
 from html import escape as xml_escape
 import re
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 import aiohttp
 from dotmap import DotMap
 import xmltodict
 
 from settings import settings
+
+
+@runtime_checkable
+class DatagramTransportLike(Protocol):
+    def sendto(self, data: bytes, addr: tuple[str, int]) -> None: ...
 
 
 class PlexDeviceLike(Protocol):

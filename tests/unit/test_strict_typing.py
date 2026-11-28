@@ -31,7 +31,7 @@ def _iter_first_party_files() -> list[Path]:
     return files
 
 
-def _find_any_usages(path: Path, source: str) -> list[str]:
+def _find_typing_symbol_usages(path: Path, source: str, symbol: str) -> list[str]:
     tree = ast.parse(source, filename=str(path))
     rel = path.relative_to(REPO_ROOT)
     violations: list[str] = []
@@ -40,8 +40,8 @@ def _find_any_usages(path: Path, source: str) -> list[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module in TYPING_MODULES:
             for alias in node.names:
-                if alias.name == "Any":
-                    violations.append(f"{rel}:{node.lineno}: `from {node.module} import Any` is forbidden")
+                if alias.name == symbol:
+                    violations.append(f"{rel}:{node.lineno}: `from {node.module} import {symbol}` is forbidden")
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name in TYPING_MODULES:
@@ -50,11 +50,11 @@ def _find_any_usages(path: Path, source: str) -> list[str]:
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Attribute)
-            and node.attr == "Any"
+            and node.attr == symbol
             and isinstance(node.value, ast.Name)
             and node.value.id in (typing_aliases | TYPING_MODULES)
         ):
-            violations.append(f"{rel}:{node.lineno}: `{node.value.id}.Any` is forbidden")
+            violations.append(f"{rel}:{node.lineno}: `{node.value.id}.{symbol}` is forbidden")
 
     return violations
 
@@ -77,8 +77,16 @@ def test_no_any_in_first_party_code() -> None:
     violations: list[str] = []
     for path in _iter_first_party_files():
         source = path.read_text(encoding="utf-8")
-        violations.extend(_find_any_usages(path, source))
+        violations.extend(_find_typing_symbol_usages(path, source, "Any"))
     assert not violations, "Disallowed `Any` usage found:\n" + "\n".join(violations)
+
+
+def test_no_cast_in_first_party_code() -> None:
+    violations: list[str] = []
+    for path in _iter_first_party_files():
+        source = path.read_text(encoding="utf-8")
+        violations.extend(_find_typing_symbol_usages(path, source, "cast"))
+    assert not violations, "Disallowed `cast` usage found:\n" + "\n".join(violations)
 
 
 def test_no_type_ignore_comments_in_first_party_code() -> None:

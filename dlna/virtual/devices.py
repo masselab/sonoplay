@@ -14,10 +14,10 @@ from collections.abc import Iterable, Mapping
 import json
 import logging
 import uuid
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, NotRequired, TypedDict, cast
+from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 import aiohttp
 from dotmap import DotMap
@@ -191,6 +191,80 @@ def _store_path() -> Path:
     return base.joinpath("virtual_devices.json")
 
 
+def _as_int(value: object, default: int) -> int:
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value)
+    return default
+
+
+def _parse_volume_meta(raw: object) -> VolumeMetaDict | None:
+    if not isinstance(raw, Mapping):
+        return None
+    return VolumeMetaDict(
+        min=_as_int(raw.get("min"), 0),
+        max=_as_int(raw.get("max"), 100),
+        step=_as_int(raw.get("step"), 1),
+    )
+
+
+def _parse_members_snapshot(raw: object) -> dict[str, MemberSnapshotDict] | None:
+    if not isinstance(raw, Mapping):
+        return None
+    snapshots: dict[str, MemberSnapshotDict] = {}
+    for member_uuid, item in raw.items():
+        if not isinstance(item, Mapping):
+            continue
+        snapshots[str(member_uuid)] = MemberSnapshotDict(
+            name=str(item.get("name", "")),
+            ip=str(item.get("ip", "")),
+            model=str(item.get("model", "")),
+            capabilities_hash=str(item.get("capabilities_hash", "")),
+        )
+    return snapshots
+
+
+def _parse_metadata(raw: object) -> VirtualDeviceMetadataDict:
+    if not isinstance(raw, Mapping):
+        return VirtualDeviceMetadataDict()
+    metadata = VirtualDeviceMetadataDict()
+    model = raw.get("model")
+    if isinstance(model, str):
+        metadata["model"] = model
+    ip = raw.get("ip")
+    if isinstance(ip, str):
+        metadata["ip"] = ip
+    services = raw.get("services")
+    if isinstance(services, Iterable) and not isinstance(services, (str, bytes)):
+        metadata["services"] = [str(s) for s in services]
+    volume = _parse_volume_meta(raw.get("volume"))
+    if volume is not None:
+        metadata["volume"] = volume
+    members_snapshot = _parse_members_snapshot(raw.get("members_snapshot"))
+    if members_snapshot is not None:
+        metadata["members_snapshot"] = members_snapshot
+    return metadata
+
+
+def _parse_member_capabilities(raw: object) -> dict[str, MemberCapabilityDict]:
+    if not isinstance(raw, Mapping):
+        return {}
+    caps: dict[str, MemberCapabilityDict] = {}
+    for member_uuid, item in raw.items():
+        if not isinstance(item, Mapping):
+            continue
+        caps[str(member_uuid)] = MemberCapabilityDict(
+            volume_min=_as_int(item.get("volume_min"), 0),
+            volume_max=_as_int(item.get("volume_max"), 100),
+            volume_step=_as_int(item.get("volume_step"), 1),
+            capability_hash=str(item.get("capability_hash", "")),
+        )
+    return caps
+
+
 async def _read_store() -> list[VirtualDeviceDefDict]:
     path = _store_path()
     if not path.exists():
@@ -200,9 +274,15 @@ async def _read_store() -> list[VirtualDeviceDefDict]:
         with path.open("r", encoding="utf-8") as fh:
             try:
                 loaded = json.load(fh)
-                return cast(list[VirtualDeviceDefDict], loaded) if isinstance(loaded, list) else []
             except json.JSONDecodeError:
                 return []
+        if not isinstance(loaded, list):
+            return []
+        definitions: list[VirtualDeviceDefDict] = []
+        for entry in loaded:
+            if isinstance(entry, Mapping) and "uuid" in entry and "name" in entry:
+                definitions.append(VirtualDeviceDefinition.from_dict(entry).to_dict())
+        return definitions
 
     return await asyncio.to_thread(_read)
 
@@ -226,7 +306,7 @@ class VirtualDeviceDefinition:
     name: str
     member_uuids: list[str]
     capabilities_hash: str
-    metadata: VirtualDeviceMetadataDict = field(default_factory=lambda: cast(VirtualDeviceMetadataDict, {}))
+    metadata: VirtualDeviceMetadataDict = field(default_factory=VirtualDeviceMetadataDict)
     created_at: str = field(default_factory=_now_iso)
     updated_at: str = field(default_factory=_now_iso)
     is_heterogeneous: bool = False
@@ -236,26 +316,30 @@ class VirtualDeviceDefinition:
     def from_dict(cls, payload: Mapping[str, object]) -> "VirtualDeviceDefinition":
         raw_members = payload.get("member_uuids", [])
         member_uuids = [str(m) for m in raw_members] if isinstance(raw_members, Iterable) and not isinstance(raw_members, (str, bytes)) else []
-        raw_meta = payload.get("metadata", {})
-        metadata = cast(VirtualDeviceMetadataDict, dict(raw_meta) if isinstance(raw_meta, Mapping) else {})
-        raw_caps = payload.get("member_capabilities", {})
-        member_capabilities = cast(dict[str, MemberCapabilityDict], dict(raw_caps) if isinstance(raw_caps, Mapping) else {})
         return cls(
             uuid=str(payload["uuid"]),
             name=str(payload["name"]),
             member_uuids=member_uuids,
             capabilities_hash=str(payload.get("capabilities_hash", "")),
-            metadata=metadata,
+            metadata=_parse_metadata(payload.get("metadata")),
             created_at=str(payload.get("created_at", _now_iso())),
             updated_at=str(payload.get("updated_at", _now_iso())),
             is_heterogeneous=bool(payload.get("is_heterogeneous", False)),
-            member_capabilities=member_capabilities,
+            member_capabilities=_parse_member_capabilities(payload.get("member_capabilities")),
         )
 
     def to_dict(self) -> VirtualDeviceDefDict:
-        payload = asdict(self)
-        # dataclasses.asdict performs deep copy; ensure lists are JSON serializable already
-        return cast(VirtualDeviceDefDict, payload)
+        return VirtualDeviceDefDict(
+            uuid=self.uuid,
+            name=self.name,
+            member_uuids=list(self.member_uuids),
+            capabilities_hash=self.capabilities_hash,
+            metadata=_parse_metadata(self.metadata),
+            created_at=self.created_at,
+            updated_at=self.updated_at,
+            is_heterogeneous=self.is_heterogeneous,
+            member_capabilities=_parse_member_capabilities(self.member_capabilities),
+        )
 
 
 class VirtualDlnaDevice:

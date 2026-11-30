@@ -2,7 +2,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
 import time
-from typing import Any
+from typing import TypedDict
 
 import aiohttp
 
@@ -14,7 +14,14 @@ logger = logging.getLogger(__name__)
 PINS = 'https://plex.tv/api/v2/pins'
 CHECKPINS = 'https://plex.tv/api/v2/pins/{pin_id}'
 
-_pin_cache: dict[str, dict[str, Any]] = {}
+class PinCacheEntry(TypedDict):
+    pin: str
+    pin_id: str
+    expires: datetime
+    added: float
+
+
+_pin_cache: dict[str, PinCacheEntry] = {}
 PIN_CACHE_DURATION = timedelta(minutes=15)
 
 

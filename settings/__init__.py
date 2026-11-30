@@ -18,19 +18,31 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 import json
 import logging
 import os
 from pathlib import Path
 import threading
-from typing import Any, Callable, ClassVar, TYPE_CHECKING
+from typing import ClassVar, TYPE_CHECKING
 
 from pydantic import PrivateAttr
 from pydantic_settings import BaseSettings
 
 if TYPE_CHECKING:
-    from settings.datastore import JSONDataStore
+    from settings.datastore import (
+        AudioSettingsDict,
+        DataStoreMap,
+        DeviceQuirksDict,
+        DeviceRecordDict,
+        DeviceStatsDict,
+        JSONDataStore,
+        JsonObject,
+        JsonPrimitive,
+        JsonValue,
+        OnboardingStateDict,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +50,7 @@ logger = logging.getLogger(__name__)
 _data_lock = threading.RLock()
 
 
-def atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+def atomic_write_json[V: "JsonValue"](path: Path, data: Mapping[str, V]) -> None:
     """Write JSON data atomically using temp file + rename.
     
     This prevents data corruption if the process is killed or crashes
@@ -81,11 +93,11 @@ def atomic_write_json(path: Path, data: dict[str, Any]) -> None:
         raise
 
 
-DEFAULT_STATS: dict[str, Any] = {
+DEFAULT_STATS: "DeviceStatsDict" = {
     "play_count": 0,
     "play_duration_ms": 0,
     "status": "offline",
-    "last_seen": None
+    "last_seen": None,
 }
 
 datastore: "JSONDataStore | None" = None
@@ -93,7 +105,7 @@ datastore: "JSONDataStore | None" = None
 
 class Settings(BaseSettings):
     datastore: ClassVar["JSONDataStore"]
-    _data_cache: dict[str, Any] | None = PrivateAttr(default=None)
+    _data_cache: "DataStoreMap | None" = PrivateAttr(default=None)
     http_port: int = 32488
     log_level: str = "INFO"  # DEBUG, INFO, WARNING or ERROR
     host_ip: str | None = None
@@ -136,10 +148,6 @@ class Settings(BaseSettings):
     extra_connection_host: str | None = None
     dlna_callback_host: str | None = None
 
-    def __init__(self, **values: Any) -> None:
-        super().__init__(**values)
-        object.__setattr__(self, "_data_cache", None)
-
     def dlna_name_alias(self, uuid: str, name: str, ip: str) -> str:
         data = self.load_data()
         alias = data.get(uuid, {}).get('alias', None)
@@ -162,28 +170,28 @@ class Settings(BaseSettings):
             data[uuid] = info
             self.save_data(data)
 
-    def load_data(self) -> dict[str, Any]:
+    def load_data(self) -> "DataStoreMap":
         with _data_lock:
-            cache: dict[str, Any] | None = getattr(self, "_data_cache", None)
+            cache: "DataStoreMap | None" = getattr(self, "_data_cache", None)
             if cache is not None:
                 return cache
             p = Path(self.config_path).joinpath(self.data_file_name)
             p.parent.mkdir(parents=True, exist_ok=True)
             if not p.exists():
-                empty: dict[str, Any] = {}
+                empty: "DataStoreMap" = {}
                 object.__setattr__(self, "_data_cache", empty)
                 return empty
             try:
                 with open(p) as f:
-                    loaded: dict[str, Any] = json.load(f)
+                    loaded: "DataStoreMap" = json.load(f)
                     object.__setattr__(self, "_data_cache", loaded)
                     return loaded
             except Exception:
-                fallback: dict[str, Any] = {}
+                fallback: "DataStoreMap" = {}
                 object.__setattr__(self, "_data_cache", fallback)
                 return fallback
 
-    def save_data(self, data: dict[str, Any]) -> None:
+    def save_data(self, data: "DataStoreMap") -> None:
         with _data_lock:
             p = Path(self.config_path).joinpath(self.data_file_name)
             atomic_write_json(p, data)
@@ -191,7 +199,8 @@ class Settings(BaseSettings):
 
     def get_token_for_uuid(self, uuid: str) -> str | None:
         d = self.load_data()
-        return d.get(uuid, {}).get("token", None)
+        token = d.get(uuid, {}).get("token", None)
+        return token if isinstance(token, str) else None
 
     def set_token_for_uuid(self, uuid: str, token: str | None) -> None:
         with _data_lock:
@@ -201,45 +210,62 @@ class Settings(BaseSettings):
             d[uuid] = info
             self.save_data(d)
 
-    def get_device_stats(self, uuid: str) -> dict[str, Any]:
+    def get_device_stats(self, uuid: str) -> "DeviceStatsDict":
         data = self.load_data()
         info = data.get(uuid, {})
-        stats = info.get("stats", {})
-        merged = DEFAULT_STATS.copy()
-        merged.update(stats)
-        return merged
+        raw_stats = info.get("stats")
+        stats_map = raw_stats if isinstance(raw_stats, dict) else {}
+        play_count = stats_map.get("play_count", 0)
+        play_duration_ms = stats_map.get("play_duration_ms", 0)
+        status = stats_map.get("status", "offline")
+        last_seen = stats_map.get("last_seen")
+        return {
+            "play_count": play_count if isinstance(play_count, int) else 0,
+            "play_duration_ms": play_duration_ms if isinstance(play_duration_ms, int) else 0,
+            "status": status if isinstance(status, str) else "offline",
+            "last_seen": last_seen if isinstance(last_seen, str) else None,
+        }
 
-    def _mutate_device_stats(self, uuid: str, mutator: Callable[[dict[str, Any]], None]) -> None:
+    def _mutate_device_stats(self, uuid: str, mutator: Callable[["JsonObject"], None]) -> None:
         with _data_lock:
             object.__setattr__(self, "_data_cache", None)
             data = self.load_data()
             info = data.get(uuid, {})
-            stats = info.get("stats", {})
-            merged = DEFAULT_STATS.copy()
-            merged.update(stats)
+            raw_stats = info.get("stats")
+            merged: "JsonObject" = {
+                "play_count": DEFAULT_STATS["play_count"],
+                "play_duration_ms": DEFAULT_STATS["play_duration_ms"],
+                "status": DEFAULT_STATS["status"],
+                "last_seen": DEFAULT_STATS["last_seen"],
+            }
+            if isinstance(raw_stats, dict):
+                merged.update(raw_stats)
             mutator(merged)
             info['stats'] = merged
             data[uuid] = info
             self.save_data(data)
 
-    def update_device_stats(self, uuid: str, **kwargs: Any) -> None:
-        def mutator(stats: dict[str, Any]) -> None:
+    def update_device_stats(self, uuid: str, **kwargs: "JsonPrimitive | datetime") -> None:
+        def mutator(stats: "JsonObject") -> None:
             for key, value in kwargs.items():
                 if isinstance(value, datetime):
-                    value = value.isoformat()
-                stats[key] = value
+                    stats[key] = value.isoformat()
+                else:
+                    stats[key] = value
         self._mutate_device_stats(uuid, mutator)
 
     def increment_play_count(self, uuid: str) -> None:
-        def mutator(stats: dict[str, Any]) -> None:
-            stats['play_count'] = stats.get('play_count', 0) + 1
+        def mutator(stats: "JsonObject") -> None:
+            play_count = stats.get('play_count', 0)
+            stats['play_count'] = (play_count if isinstance(play_count, int) else 0) + 1
             stats['status'] = 'playing'
             stats['last_seen'] = datetime.now(timezone.utc).isoformat()
         self._mutate_device_stats(uuid, mutator)
 
     def add_play_duration_ms(self, uuid: str, delta_ms: int) -> None:
-        def mutator(stats: dict[str, Any]) -> None:
-            stats['play_duration_ms'] = stats.get('play_duration_ms', 0) + max(0, delta_ms)
+        def mutator(stats: "JsonObject") -> None:
+            play_duration = stats.get('play_duration_ms', 0)
+            stats['play_duration_ms'] = (play_duration if isinstance(play_duration, int) else 0) + max(0, delta_ms)
             stats['last_seen'] = datetime.now(timezone.utc).isoformat()
         self._mutate_device_stats(uuid, mutator)
 
@@ -250,6 +276,35 @@ class Settings(BaseSettings):
 settings = Settings()
 
 # Initialize DataStore with settings instance
-from settings.datastore import JSONDataStore
+from settings.datastore import (  # noqa: E402
+    AudioSettingsDict,
+    DataStoreMap,
+    DeviceQuirksDict,
+    DeviceRecordDict,
+    DeviceStatsDict,
+    JSONDataStore,
+    JsonObject,
+    JsonPrimitive,
+    JsonValue,
+    OnboardingStateDict,
+)
 datastore = JSONDataStore(settings)
 object.__setattr__(settings, "datastore", datastore)
+
+__all__ = [
+    "AudioSettingsDict",
+    "DEFAULT_STATS",
+    "DataStoreMap",
+    "DeviceQuirksDict",
+    "DeviceRecordDict",
+    "DeviceStatsDict",
+    "JSONDataStore",
+    "JsonObject",
+    "JsonPrimitive",
+    "JsonValue",
+    "OnboardingStateDict",
+    "Settings",
+    "atomic_write_json",
+    "datastore",
+    "settings",
+]

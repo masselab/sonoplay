@@ -1,12 +1,11 @@
 import asyncio
 import logging
 import socket
-from typing import Any, cast
 
 from typing_extensions import override
 
 from settings import settings
-from utils import PlexDeviceLike
+from utils import DatagramTransportLike, PlexDeviceLike
 
 logger = logging.getLogger(__name__)
 
@@ -20,19 +19,21 @@ def get_protocol(gdm: "PlexGDM") -> type[asyncio.DatagramProtocol]:
     class ClientProtocol(asyncio.DatagramProtocol):
 
         def __init__(self) -> None:
-            self.transport: asyncio.DatagramTransport | None = None
+            self.transport: DatagramTransportLike | None = None
             gdm.protocol = self
             self.is_connected = False
 
         @override
         def connection_made(self, transport: asyncio.BaseTransport) -> None:
-            self.transport = cast(asyncio.DatagramTransport, transport)
+            if not isinstance(transport, DatagramTransportLike):
+                raise TypeError(f"Expected datagram transport, got {type(transport).__name__}")
+            self.transport = transport
             self.is_connected = True
             self.transport.sendto(f"HELLO * HTTP/1.0\n{gdm.client_data}".encode('utf8'),
                                   (GDM_MULTICAST_ADDR, GDM_MULTICAST_PORT))
 
         @override
-        def datagram_received(self, data: bytes, addr: tuple[str | Any, int]) -> None:
+        def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
             if data.decode("utf8").startswith("M-SEARCH * HTTP/1."):
                 if addr[0] == "127.0.0.1":
                     return

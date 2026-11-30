@@ -2,7 +2,6 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from html import escape as html_escape
 import logging
-from typing import Any
 
 import aiohttp
 
@@ -167,9 +166,10 @@ class SubscribeManager:
         if self.last_server_notify_state.get(device.uuid, "") == adapter.plex_state == "stopped" and not force:
             return
         self.last_server_notify_state[device.uuid] = adapter.plex_state
-        params = await adapter.get_pms_state()
-        if not params or params.get('state', None) is None:
+        pms_state = await adapter.get_pms_state()
+        if not pms_state or pms_state.get('state', None) is None:
             return
+        params: dict[str, str | int] = {k: v for k, v in pms_state.items() if isinstance(v, (str, int))}
         params.update(pms_header(device))
         timeline_url = adapter.plex_lib.get_timeline()
         try:

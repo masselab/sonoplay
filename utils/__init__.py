@@ -1,13 +1,19 @@
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from html import escape as xml_escape
 import re
-from typing import Any, Protocol
+from typing import Protocol, runtime_checkable
 
 import aiohttp
 from dotmap import DotMap
 import xmltodict
 
 from settings import settings
+
+
+@runtime_checkable
+class DatagramTransportLike(Protocol):
+    def sendto(self, data: bytes, addr: tuple[str, int]) -> None: ...
 
 
 class PlexDeviceLike(Protocol):
@@ -198,9 +204,9 @@ def _format_didl_duration(duration_ms: int | str | None) -> str | None:
 
 def build_didl_lite_metadata(
     *,
-    item_id: Any,
-    title: Any,
-    url: Any,
+    item_id: str | int | None,
+    title: str | None,
+    url: str | None,
     mime_type: str = DEFAULT_AUDIO_MIME_TYPE,
     upnp_class: str = "object.item.audioItem.musicTrack",
     artist: str | None = None,
@@ -209,7 +215,7 @@ def build_didl_lite_metadata(
     duration_ms: int | str | None = None,
 ) -> str:
     """Build a minimal DIDL-Lite document for use as CurrentURIMetaData."""
-    def esc(value: Any) -> str:
+    def esc(value: str | int | None) -> str:
         return xml_escape(str(value)) if value else ""
 
     duration_attr = ""
@@ -300,7 +306,11 @@ def timeline_poll_headers(device: PlexDeviceLike) -> dict[str, str]:
     }
 
 
-def extract_value(value: Any, default: Any = None) -> Any:
+type XmlScalar = str | int | float | bool
+type XmlValue = XmlScalar | None | DotMap | Mapping[str, XmlValue] | Sequence[XmlValue]
+
+
+def extract_value[T: XmlValue](value: XmlValue, default: T | None = None) -> XmlValue | T:
     if value is None:
         return default
     if isinstance(value, DotMap):
@@ -324,12 +334,12 @@ def extract_value(value: Any, default: Any = None) -> Any:
     return value
 
 
-def _extract_time_value(value: Any) -> str:
+def _extract_time_value(value: XmlValue) -> str:
     extracted = extract_value(value, default="00:00:00")
     return str(extracted)
 
 
-def parse_timedelta(value: Any) -> timedelta:
+def parse_timedelta(value: XmlValue) -> timedelta:
     s = _extract_time_value(value)
     if not s or s in ("NOT_IMPLEMENTED", "None"):
         return timedelta(0)

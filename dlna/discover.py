@@ -3,13 +3,13 @@ from collections.abc import Awaitable, Callable
 import logging
 import socket
 import time
-from typing import Any, cast
 
 from typing_extensions import override
 
 logger = logging.getLogger(__name__)
 
 from settings import settings
+from utils import DatagramTransportLike
 
 SSDP_BROADCAST_PORT = 1900
 SSDP_BROADCAST_ADDR = "239.255.255.250"
@@ -55,13 +55,15 @@ def get_protocol(discover: "DlnaDiscover") -> type[asyncio.DatagramProtocol]:
     class DlnaProtocol(asyncio.DatagramProtocol):
 
         def __init__(self) -> None:
-            self.transport: asyncio.DatagramTransport | None = None
+            self.transport: DatagramTransportLike | None = None
             discover.protocol = self
             self.is_connected: bool = False
 
         @override
         def connection_made(self, transport: asyncio.BaseTransport) -> None:
-            self.transport = cast(asyncio.DatagramTransport, transport)
+            if not isinstance(transport, DatagramTransportLike):
+                raise TypeError(f"Expected datagram transport, got {type(transport).__name__}")
+            self.transport = transport
             self.is_connected = True
             logger.info("dlna discover connected")
             asyncio.create_task(self.send_loop())
@@ -76,7 +78,7 @@ def get_protocol(discover: "DlnaDiscover") -> type[asyncio.DatagramProtocol]:
                 await asyncio.sleep(SEND_INTERVAL_SECS)
 
         @override
-        def datagram_received(self, data: bytes, addr: tuple[str | Any, int]) -> None:
+        def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
             try:
                 info = [a.split(":", 1)
                         for a in data.decode("UTF-8").split("\r\n")[1:]]
@@ -105,7 +107,7 @@ def get_protocol(discover: "DlnaDiscover") -> type[asyncio.DatagramProtocol]:
 
 class DlnaDiscover:
 
-    def __init__(self, new_device_callback: Callable[[str], Awaitable[Any]]) -> None:
+    def __init__(self, new_device_callback: Callable[[str], Awaitable[None]]) -> None:
         self.new_device_callback = new_device_callback
         self.protocol: asyncio.DatagramProtocol | None = None
         self.socket: socket.socket | None = None

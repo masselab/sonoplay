@@ -19,14 +19,14 @@
 # (at your option) any later version.
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from html import escape as xml_escape
 import logging
 import re
 import time
 import traceback
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING
 from urllib.parse import urljoin, urlparse
 
 import aiohttp
@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 from plex.adapters import remove_adapter
-from utils import xml2dict, escape_bare_ampersands, UPNP_RC_SERVICE_TYPE, UPNP_AVT_SERVICE_TYPE, g, extract_value
+from utils import xml2dict, escape_bare_ampersands, UPNP_RC_SERVICE_TYPE, UPNP_AVT_SERVICE_TYPE, g, extract_value, XmlValue
 from dlna.discover import guess_local_ip
 from settings import settings
 
@@ -48,7 +48,7 @@ PAYLOAD_FMT = '<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http:/
               '{fields}</u:{action}></s:Body></s:Envelope>'
 
 
-DEFAULT_ACTION_DATA = {
+DEFAULT_ACTION_DATA: dict[str, str | int] = {
     "InstanceID": 0,
     "Channel": "Master",
     "CurrentURIMetaData": "",
@@ -56,6 +56,13 @@ DEFAULT_ACTION_DATA = {
     "Unit": "REL_TIME",
     "Speed": 1
 }
+
+type ActionFieldValue = str | int | float | bool | None
+type ActionDataInput = Mapping[str, ActionFieldValue] | ActionFieldValue
+
+
+class _SubscribeToken:
+    pass
 
 ERROR_COUNT_TO_REMOVE = 20
 MAX_RETRIES = 3
@@ -164,7 +171,7 @@ async def remove_device(uuid: str) -> bool:
         return False
 
 
-def as_text(value: Any, default: Any = "") -> str:
+def as_text(value: XmlValue, default: str | int | float | bool = "") -> str:
     extracted = extract_value(value, default)
     if extracted is None:
         return str(default)
@@ -173,7 +180,7 @@ def as_text(value: Any, default: Any = "") -> str:
 
 class DlnaDeviceService:
 
-    def __init__(self, service_dict: dict[str, Any], device: "DlnaDevice") -> None:
+    def __init__(self, service_dict: Mapping[str, XmlValue], device: "DlnaDevice") -> None:
         self.service_type = as_text(service_dict.get('serviceType'))
         control_url = as_text(service_dict.get('controlURL'))
         event_url = as_text(service_dict.get('eventSubURL'))
@@ -184,7 +191,7 @@ class DlnaDeviceService:
         self.urn = self.service_type
         self.device = device
         self.subscribed = False
-        self.subscribe_loop_token: object | None = None
+        self.subscribe_loop_token: _SubscribeToken | None = None
         self._spec_info: DotMap | None = None
         self.next_subscribe_call_time: datetime | None = None
         self._subscription_expiry: datetime | None = None
@@ -192,7 +199,7 @@ class DlnaDeviceService:
         self._last_errors: dict[str, str] = {}
         self._subscribe_failing = False
 
-    def payload_from_template(self, action: str, data: dict[str, Any]) -> str:
+    def payload_from_template(self, action: str, data: Mapping[str, ActionFieldValue]) -> str:
         fields = ''
         for tag, value in data.items():
             escaped_value = xml_escape(as_text(value))
@@ -247,7 +254,12 @@ class DlnaDeviceService:
         
         return None  # Not a valid SOAP Fault - retry
 
-    async def control(self, action: str, data: Any, client: aiohttp.ClientSession | None = None) -> Any:
+    async def control(
+        self,
+        action: str,
+        data: ActionDataInput,
+        client: aiohttp.ClientSession | None = None,
+    ) -> DotMap | None:
         headers = {
             'Content-Type': 'text/xml; charset="utf-8"',
             'SOAPACTION': '"{}#{}"'.format(self.urn, action),
@@ -259,27 +271,28 @@ class DlnaDeviceService:
         if action_spec is None:
             raise Exception(f"No such action {action}, {self.service_type}")
 
+        payload_data: dict[str, ActionFieldValue] = dict(data) if isinstance(data, Mapping) else {}
         if action_spec.argumentList.argument:
-            args: list[Any]
+            args: list[DotMap]
             if isinstance(action_spec.argumentList.argument, list):
                 args = action_spec.argumentList.argument
             else:
                 args = [action_spec.argumentList.argument]
-            if not isinstance(data, dict):
-                none_default_arguments = []
+            if not isinstance(data, Mapping):
+                none_default_arguments: list[DotMap] = []
                 for argument in args:
                     arg_name = as_text(getattr(argument, 'name', None))
                     if arg_name not in DEFAULT_ACTION_DATA.keys():
                         none_default_arguments.append(argument)
                 if len(none_default_arguments) == 1:
-                    data = {as_text(getattr(none_default_arguments[0], 'name', None)): data}
+                    payload_data = {as_text(getattr(none_default_arguments[0], 'name', None)): data}
                 elif len(none_default_arguments) != 0:
                     raise Exception(f"{action} needs {len(none_default_arguments)} arguments, pass data as dict.")
             for argument in args:
                 arg_name = as_text(getattr(argument, 'name', None))
-                if arg_name in DEFAULT_ACTION_DATA.keys() and arg_name not in data.keys():
-                    data[arg_name] = DEFAULT_ACTION_DATA[arg_name]
-        payload = self.payload_from_template(action, data)
+                if arg_name in DEFAULT_ACTION_DATA.keys() and arg_name not in payload_data.keys():
+                    payload_data[arg_name] = DEFAULT_ACTION_DATA[arg_name]
+        payload = self.payload_from_template(action, payload_data)
 
         last_exception = None
         for attempt in range(1, MAX_RETRIES + 1):
@@ -417,20 +430,20 @@ class DlnaDeviceService:
             self._spec_info = info
         return self._spec_info
 
-    async def get_actions(self, client: aiohttp.ClientSession | None = None) -> list[Any]:
+    async def get_actions(self, client: aiohttp.ClientSession | None = None) -> list[DotMap]:
         spec = await self.get_spec(client=client)
         actions = spec['scpd']['actionList']['action']
         if not isinstance(actions, (list, tuple)):
             actions = [actions]
         return list(actions)
 
-    async def get_action_spec(self, action_name: str, client: aiohttp.ClientSession | None = None) -> Any:
+    async def get_action_spec(self, action_name: str, client: aiohttp.ClientSession | None = None) -> DotMap | None:
         for action in await self.get_actions(client=client):
             if as_text(action.get('name')) == action_name:
                 return action
         return None
 
-    async def get_state_variables(self) -> list[Any]:
+    async def get_state_variables(self) -> list[DotMap]:
         spec = await self.get_spec()
         vars = spec['scpd']['serviceStateTable']['stateVariable']
         if not isinstance(vars, (list, tuple)):
@@ -478,8 +491,8 @@ class DlnaDevice:
                 renderer_name = None
 
                 def register_service(
-                    service: dict[str, Any],
-                    source_device: dict[str, Any] | None = None,
+                    service: Mapping[str, XmlValue],
+                    source_device: Mapping[str, XmlValue] | None = None,
                 ) -> None:
                     nonlocal renderer_name
                     service_type = as_text(service.get('serviceType'))
@@ -496,26 +509,30 @@ class DlnaDevice:
                     if normalized_type not in self.services:
                         self.services[normalized_type] = DlnaDeviceService(service, self)
 
-                def walk_device(dev_section: dict[str, Any]) -> None:
+                def walk_device(dev_section: Mapping[str, XmlValue]) -> None:
                     service_block = dev_section.get('serviceList', {})
-                    raw_services = service_block.get('service')
+                    raw_services = service_block.get('service') if isinstance(service_block, Mapping) else None
                     if raw_services is None:
-                        service_list: list[Any] = []
+                        service_list: list[Mapping[str, XmlValue]] = []
                     elif isinstance(raw_services, (list, tuple)):
-                        service_list = list(raw_services)
-                    else:
+                        service_list = [s for s in raw_services if isinstance(s, Mapping)]
+                    elif isinstance(raw_services, Mapping):
                         service_list = [raw_services]
+                    else:
+                        service_list = []
                     for service in service_list:
                         if service:
                             register_service(service, source_device=dev_section)
                     device_block = dev_section.get('deviceList', {})
-                    raw_children = device_block.get('device')
+                    raw_children = device_block.get('device') if isinstance(device_block, Mapping) else None
                     if raw_children is None:
-                        child_devices: list[Any] = []
+                        child_devices: list[Mapping[str, XmlValue]] = []
                     elif isinstance(raw_children, (list, tuple)):
-                        child_devices = list(raw_children)
-                    else:
+                        child_devices = [c for c in raw_children if isinstance(c, Mapping)]
+                    elif isinstance(raw_children, Mapping):
                         child_devices = [raw_children]
+                    else:
+                        child_devices = []
                     for child in child_devices:
                         if child:
                             walk_device(child)
@@ -542,20 +559,20 @@ class DlnaDevice:
                 return service
         return None
 
-    def __getattr__(self, item: str) -> Callable[..., Awaitable[Any]]:
-        def action(data: Any = None, client: aiohttp.ClientSession | None = None) -> Awaitable[Any]:
+    def __getattr__(self, item: str) -> Callable[..., Awaitable[DotMap | None]]:
+        def action(data: ActionDataInput = None, client: aiohttp.ClientSession | None = None) -> Awaitable[DotMap | None]:
             return self.action(item, data=data if data is not None else {}, client=client)
         return action
 
     async def action(
         self,
         action: str,
-        data: Any = None,
+        data: ActionDataInput = None,
         service_type: str | None = None,
         client: aiohttp.ClientSession | None = None,
-    ) -> Any:
+    ) -> DotMap | None:
         if data is None:
-            empty_data: dict[str, Any] = {}
+            empty_data: dict[str, ActionFieldValue] = {}
             data = empty_data
         await self.get_data()
         service = None
@@ -629,7 +646,7 @@ class DlnaDevice:
         if service is None or service.subscribed:
             return
         service.subscribed = True
-        token = object()
+        token = _SubscribeToken()
         service.subscribe_loop_token = token
         last_error: str | None = None
 

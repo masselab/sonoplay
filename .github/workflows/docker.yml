@@ -27,6 +27,9 @@ jobs:
         with:
           enable-cache: true
 
+      - name: Lint
+        run: uv run --frozen ruff check dlna plex settings src utils main.py logging_config.py version.py
+
       - name: Type check
         run: uv run --frozen pyrefly check
 

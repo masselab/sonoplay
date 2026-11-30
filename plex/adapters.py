@@ -23,6 +23,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import html
 import logging
 import math
 import random
@@ -245,6 +246,12 @@ class PlexLib:
 
     def get_timeline(self) -> str:
         return self.build_url("/:/timeline", token=False)
+
+
+def _normalize_uri(uri: str | None) -> str:
+    if not uri:
+        return ""
+    return html.unescape(uri).strip()
 
 
 class DlnaState:
@@ -1024,6 +1031,25 @@ class PlexDlnaAdapter:
                 logger.debug("%s ignoring STOP during active transport operation", self.dlna.name)
                 self.state.update(state="TRANSITIONING")
                 return
+        normalized_reported = _normalize_uri(reported_uri) if isinstance(reported_uri, str) else ""
+        if (
+            not self._active_operation_id
+            and not self._auto_next_in_flight
+            and not self._in_false_stop_recovery
+            and not self._controlled_by_virtual_device
+            and self.queue is not None
+            and self._last_finished_target_uri
+            and normalized_reported
+            and normalized_reported != _normalize_uri(self._last_finished_target_uri)
+        ):
+            logger.info("%s external playback detected, detaching Plex session", self.dlna.name)
+            self.queue = None
+            self.current_track_info = None
+            self._last_finished_target_uri = None
+            self._suppress_auto_next = True
+            self._last_operation_finish_time = None
+            self._schedule_external_takeover_notification()
+            return
         if not changed_state:
             return
         # Post-operation protection: detect spurious STOPPED immediately after operation finish
@@ -1032,6 +1058,27 @@ class PlexDlnaAdapter:
         n = self.check_auto_next(changed_state)
         if not n:
             asyncio.run_coroutine_threadsafe(self.state_changed(changed_state), self.loop)
+
+    async def _notify_external_takeover(self) -> None:
+        from plex.subscribe import sub_man
+
+        while self.wait_state_change_events:
+            entry = self.wait_state_change_events.pop()
+            entry["event"].set()
+        sub_man.last_server_notify_state.pop(self.dlna.uuid, None)
+        await sub_man.notify_device_disconnected(self.dlna)
+
+    def _schedule_external_takeover_notification(self) -> None:
+        if self.loop.is_closed():
+            return
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        if running_loop is self.loop:
+            self.loop.create_task(self._notify_external_takeover())
+        else:
+            asyncio.run_coroutine_threadsafe(self._notify_external_takeover(), self.loop)
 
     async def state_changed(self, changed_state: DotMap) -> None:
         removed_event = []
@@ -1283,6 +1330,7 @@ class PlexDlnaAdapter:
             # Intentional stop: clear post-operation timestamp so false-STOP
             # detection does not misinterpret the resulting STOPPED event
             self._last_operation_finish_time = None
+            self._last_finished_target_uri = None
         self.state.update(state="STOPPED", uri=None)
         self.current_track_info = None
         if force:

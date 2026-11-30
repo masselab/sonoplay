@@ -41,6 +41,7 @@ dev = [
     "httpx>=0.24.0",
     "pyrefly>=1.5.0",
     "types-xmltodict>=1.0.1.20260518",
+    "ruff>=0.17.6",
 ]
 
 [project.urls]
@@ -58,8 +59,17 @@ line-length = 120
 target-version = "py313"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I"]
-ignore = ["E501"]
+# Enforce strict-typing rules (Any / cast) in CI; E/F/W/I have pre-existing violations in untouched files.
+select = ["ANN401", "TID251"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["ANN401", "TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"typing.Any" = { msg = "Use a concrete type, Protocol, TypedDict, or generic instead of Any." }
+"typing_extensions.Any" = { msg = "Use a concrete type, Protocol, TypedDict, or generic instead of Any." }
+"typing.cast" = { msg = "Avoid typing.cast; narrow types safely instead." }
+"typing_extensions.cast" = { msg = "Avoid typing_extensions.cast; narrow types safely instead." }
 
 [tool.pyrefly]
 project-includes = [

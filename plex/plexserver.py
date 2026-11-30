@@ -60,7 +60,7 @@ from dlna.virtual.devices import PhysicalDeviceSnapshotDict, VirtualDeviceSummar
 from plex import pin_login
 from plex.adapters import adapter_by_device
 from plex.gdm import PlexGDM
-from plex.subscribe import sub_man
+from plex.subscribe import TIMELINE_STOPPED, format_timeline_state, sub_man
 from settings import settings
 from settings.datastore import JsonObject
 from utils import g, plex_server_response_headers, require_valid_uuid, timeline_poll_headers, xml2dict
@@ -1041,21 +1041,35 @@ async def timeline_poll(request: Request,
             logger.debug(f"High poll count: {current_count}")
         begin_time = datetime.now(timezone.utc)
         await guess_host_ip(request)
-        sub_man.update_command_id(target_uuid, client_uuid, commandID)
+        client_id = client_uuid or request.query_params.get("X-Plex-Client-Identifier")
+        if client_id:
+            sub_man.update_command_id(target_uuid, client_id, commandID)
+            sub_man.touch_subscriber(client_id)
         device = await get_device_by_uuid(target_uuid)
         if device is None:
             raise HTTPException(404, f"device not found {target_uuid}")
         if hasattr(device, "loop_subscribe"):
             asyncio.create_task(device.loop_subscribe())
         adapter = await adapter_by_device(device)
+        adapter.state.touch_access_time()
         if wait == 1:
             await adapter.wait_for_event(settings.plex_notify_interval * 20, interesting_fields=[
                 'state', 'volume', 'current_uri', 'elapsed_jump'])
+        max_poll_wait_iterations = 5
+        poll_iterations = 0
         msg = await sub_man.msg_for_device(device)
-        while msg is None:
+        while msg is None and poll_iterations < max_poll_wait_iterations:
             logger.debug(f"Waiting for message: {target_uuid}")
             await asyncio.sleep(settings.plex_notify_interval)
+            poll_iterations += 1
             msg = await sub_man.msg_for_device(device)
+        if msg is None:
+            if adapter.queue is not None:
+                state = await adapter.get_state()
+                if state and state.get("state") is not None:
+                    msg = format_timeline_state(state)
+            if msg is None:
+                msg = TIMELINE_STOPPED
         msg = msg.format(command_id=commandID)
         if datetime.now(timezone.utc) - begin_time >= timedelta(milliseconds=500):
             logger.debug(f"Slow poll request: {request.url} took {datetime.now(timezone.utc) - begin_time}")

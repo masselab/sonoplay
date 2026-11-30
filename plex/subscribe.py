@@ -2,6 +2,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from html import escape as html_escape
 import logging
+import time
 
 import aiohttp
 
@@ -10,7 +11,7 @@ logger = logging.getLogger(__name__)
 from dlna import devices, get_device_by_uuid, list_virtual_devices
 from dlna.dlna_device import DlnaDevice
 from dlna.virtual.devices import VirtualDlnaDevice
-from plex.adapters import adapter_by_device
+from plex.adapters import AdapterStateDict, adapter_by_device, adapters
 from settings import settings
 from utils import g, pms_header, subscriber_send_headers
 
@@ -33,6 +34,18 @@ CONTROLLABLE = 'playPause,stop,volume,shuffle,repeat,seekTo,skipPrevious,skipNex
 TIMELINE_PLAYING = '<MediaContainer commandID="{command_id}"><Timeline controllable="' + CONTROLLABLE + '" ' \
                    'type="music" {parameters}/><Timeline type="video" state="stopped"/><Timeline type="photo" ' \
                    'state="stopped"/></MediaContainer> '
+
+
+def format_timeline_state(state: AdapterStateDict) -> str:
+    """Format an adapter state dict into a Plex Timeline XML template."""
+    payload = dict(state)
+    payload["itemType"] = "music"
+    filtered_state = {k: v for k, v in payload.items() if v is not None}
+    escaped_state = {k: html_escape(v) if isinstance(v, str) else v for k, v in filtered_state.items()}
+    return TIMELINE_PLAYING.format(
+        parameters=" ".join([f'{k}="{v}"' for k, v in escaped_state.items()]),
+        command_id="{command_id}",
+    )
 
 
 class SubscribeManager:
@@ -104,6 +117,15 @@ class SubscribeManager:
         s = self.get_subscriber(target_uuid, client_uuid)
         if s is not None:
             s.command_id = command_id
+            s.last_seen = datetime.now(timezone.utc)
+
+    def touch_subscriber(self, uuid: str) -> None:
+        now = datetime.now(timezone.utc)
+        for subs in self.subscribers.values():
+            for sub in subs:
+                if sub.uuid == uuid:
+                    sub.last_seen = now
+                    sub.reset_backoff()
 
     async def add_subscriber(self,
                        target_uuid: str,
@@ -115,11 +137,8 @@ class SubscribeManager:
         logger.info("add sub %s to %s", client_uuid, target_uuid)
         s = self.get_subscriber(target_uuid, client_uuid)
         if s is not None:
-            if s.host != host or s.port != port or s.protocol != protocol:
-                await self.remove_subscriber(s.uuid)
-            else:
-                s.command_id = command_id
-                return
+            s.update_connection(host=host, port=port, protocol=protocol, command_id=command_id)
+            return
         l = self.subscribers.get(target_uuid, [])
         l.append(Subscriber(client_uuid, host, port, self, protocol, command_id))
         self.subscribers[target_uuid] = l
@@ -138,7 +157,13 @@ class SubscribeManager:
             if len(l) == 0:
                 device = await get_device_by_uuid(tu)
                 if device is not None and len(self.subscribers.get(tu, [])) == 0 and isinstance(device, DlnaDevice):
-                    device.stop_subscribe()
+                    adapter = adapters.get(tu)
+                    if adapter is not None and (
+                        adapter.queue is not None or adapter.state.state in ("PLAYING", "TRANSITIONING")
+                    ):
+                        logger.debug("skipping stop_subscribe for %s: adapter still active", device.name)
+                    else:
+                        device.stop_subscribe()
 
     def stop(self) -> None:
         self.running = False
@@ -189,23 +214,26 @@ class SubscribeManager:
         target_devices: list[DlnaDevice | VirtualDlnaDevice] = list(devices)
         target_devices.extend(list_virtual_devices())
         tasks = [self.notify_device(device) for device in target_devices]
-        await asyncio.gather(*tasks)
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for device, result in zip(target_devices, results, strict=True):
+            if isinstance(result, BaseException):
+                logger.warning("notify device failed for %s: %s", device.name, result)
 
     async def msg_for_device(self, device: DlnaDevice | VirtualDlnaDevice) -> str | None:
         adapter = await adapter_by_device(device)
         if adapter.no_notice:
             return None
-        if adapter.state.state is None or adapter.state.state == "STOPPED" or adapter.queue is None:
+        transitioning = adapter.queue is not None and (
+            adapter._transport_state_override is not None or adapter._auto_next_in_flight
+        )
+        if not transitioning and (
+            adapter.state.state in ("STOPPED", "NO_MEDIA_PRESENT", None) or adapter.queue is None
+        ):
             return TIMELINE_STOPPED
         state = await adapter.get_state()
         if not state or state.get('state', None) is None:
             return TIMELINE_STOPPED
-        state['itemType'] = 'music'
-        filtered_state = {k: v for k, v in state.items() if v is not None}
-        escaped_state = {k: html_escape(v) if isinstance(v, str) else v for k, v in filtered_state.items()}
-        xml = TIMELINE_PLAYING.format(parameters=" ".join([f'{k}="{v}"' for k, v in escaped_state.items()]),
-                                      command_id="{command_id}")
-        return xml
+        return format_timeline_state(state)
 
     async def notify_device(self, device: DlnaDevice | VirtualDlnaDevice) -> None:
         subs = self.subscribers.get(device.uuid, [])
@@ -272,7 +300,7 @@ class SubscribeManager:
 
 class Subscriber:
 
-    MAX_SEND_ERRORS = 3
+    BACKOFF_DELAYS: tuple[float, ...] = (2.0, 4.0, 8.0, 15.0, 30.0)
 
     def __init__(
         self,
@@ -292,34 +320,46 @@ class Subscriber:
         self.manager = manager
         self.last_seen = datetime.now(timezone.utc)
         self.consecutive_errors = 0
+        self._backoff_until: float = 0.0
+
+    def reset_backoff(self) -> None:
+        self.consecutive_errors = 0
+        self._backoff_until = 0.0
+
+    def update_connection(self, host: str, port: int, protocol: str, command_id: int) -> None:
+        self.host = host
+        self.port = port
+        self.protocol = protocol
+        self.command_id = command_id
+        self.url = f"{protocol}://{host}:{port}/:/timeline"
+        self.reset_backoff()
+        self.last_seen = datetime.now(timezone.utc)
 
     async def send(self, msg: str, device: DlnaDevice | VirtualDlnaDevice) -> None:
+        if time.monotonic() < self._backoff_until:
+            return
         msg = msg.format(command_id=self.command_id)
-        response = None
         try:
             async with g.http.post(
                 self.url,
                 data=msg,
                 headers=subscriber_send_headers(device),
-                timeout=aiohttp.ClientTimeout(total=1),
+                timeout=aiohttp.ClientTimeout(total=3),
             ) as response:
                 response.raise_for_status()
-                self.consecutive_errors = 0
+                self.reset_backoff()
+                self.last_seen = datetime.now(timezone.utc)
         except Exception as e:
             self.consecutive_errors += 1
-            resp_text = 'None'
-            if response is not None:
-                try:
-                    resp_text = await response.text()
-                except Exception:
-                    resp_text = '<unreadable>'
-            if self.consecutive_errors >= self.MAX_SEND_ERRORS:
-                logger.warning("subscriber %s evicted after %d consecutive errors: %s, %s",
-                               self, self.consecutive_errors, e, resp_text)
-                await self.manager.remove_subscriber(self.uuid)
-            else:
-                logger.debug("subscriber send error %s (attempt %d/%d): %s",
-                             self, self.consecutive_errors, self.MAX_SEND_ERRORS, e)
+            delay = self.BACKOFF_DELAYS[min(self.consecutive_errors - 1, len(self.BACKOFF_DELAYS) - 1)]
+            self._backoff_until = time.monotonic() + delay
+            logger.debug(
+                "subscriber send error %s (errors=%d, backoff=%.1fs): %s",
+                self,
+                self.consecutive_errors,
+                delay,
+                e,
+            )
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Subscriber):

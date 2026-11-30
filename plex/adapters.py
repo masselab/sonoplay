@@ -510,7 +510,8 @@ class DlnaState:
         if state and state.result:
             state = state.result
             polled_state = state.CurrentTransportState
-            self.state = polled_state
+            if isinstance(polled_state, str) and polled_state:
+                self.state = polled_state
         if volume and volume.result:
             volume_info = volume.result
             volume_value = extract_value(getattr(volume_info, 'CurrentVolume', None))
@@ -923,6 +924,23 @@ class PlexDlnaAdapter:
             return True
         return False
 
+    def _set_active_operation_event(self) -> None:
+        event = self._active_operation_event
+        if event is None or self.loop.is_closed():
+            return
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        if (
+            running_loop is self.loop
+            or not isinstance(self.loop, asyncio.AbstractEventLoop)
+            or not self.loop.is_running()
+        ):
+            event.set()
+        else:
+            self.loop.call_soon_threadsafe(event.set)
+
     def state_changed_callback(
         self,
         changed_state: DotMap,
@@ -963,8 +981,7 @@ class PlexDlnaAdapter:
                 self._active_operation_uri_confirmed = True
                 if self._active_operation_state_ready and not self._active_operation_state_confirmed:
                     self._active_operation_state_confirmed = True
-                    if self._active_operation_event:
-                        self._active_operation_event.set()
+                    self._set_active_operation_event()
                     logger.debug("%s transport operation %d uri confirmed", self.dlna.name, self._active_operation_id)
                     self._transport_state_override = None
             elif 'current_uri' in changed_state:
@@ -1000,8 +1017,7 @@ class PlexDlnaAdapter:
                 self._active_operation_state_ready = True
                 if self._active_operation_uri_confirmed and not self._active_operation_state_confirmed:
                     self._active_operation_state_confirmed = True
-                    if self._active_operation_event:
-                        self._active_operation_event.set()
+                    self._set_active_operation_event()
                     logger.debug("%s transport operation %d state confirmed", self.dlna.name, self._active_operation_id)
                     self._transport_state_override = None
             elif changed_state.get('state') == "STOPPED" and not self._active_operation_state_confirmed:
@@ -1182,6 +1198,8 @@ class PlexDlnaAdapter:
         self._active_operation_uri_confirmed = False
         self._active_operation_state_ready = False
         self._active_operation_state_confirmed = False
+        self._seen_playing_since_operation = False
+        self._operation_start_time = time.monotonic()
         self._transport_state_override = {
             "state": "TRANSITIONING",
             "current_uri": self._active_target_uri
@@ -1452,6 +1470,8 @@ class PlexDlnaAdapter:
             pos = ""
         if __debug__:
             logger.debug("%s update state from sub %s %s %s", self.dlna.name, state, uri, pos)
+        if state in ("PLAYING", "TRANSITIONING", "PAUSED_PLAYBACK"):
+            self.state.touch_access_time()
         self.state.update(state=state, uri=uri, position=pos)
 
     @property
@@ -1496,7 +1516,10 @@ class PlexDlnaAdapter:
         return pms_state
 
     async def get_state(self) -> AdapterStateDict:
-        if self.state is None or self.state.state in ("STOPPED", "NO_MEDIA_PRESENT", None) or self.queue is None:
+        if self.state is None or self.queue is None:
+            return {}
+        transitioning = self._transport_state_override is not None or self._auto_next_in_flight
+        if not transitioning and self.state.state in ("STOPPED", "NO_MEDIA_PRESENT", None):
             return {}
         lib_info = self.plex_lib.get_info()
         shuffle = self.shuffle
@@ -1534,6 +1557,9 @@ class PlexDlnaAdapter:
         }
         if self._transport_state_override:
             state['state'] = 'paused' if self._active_operation_target_paused else 'playing'
+            state['time'] = 0
+        elif self._auto_next_in_flight and state['state'] in ("stopped", None):
+            state['state'] = 'playing'
             state['time'] = 0
         return state
 

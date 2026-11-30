@@ -196,6 +196,7 @@ class DlnaDeviceService:
         self.next_subscribe_call_time: datetime | None = None
         self._subscription_expiry: datetime | None = None
         self._resubscribe_margin_seconds = 30
+        self.sid: str | None = None
         self._last_errors: dict[str, str] = {}
         self._subscribe_failing = False
 
@@ -373,38 +374,67 @@ class DlnaDeviceService:
                     traceback.print_tb(e.__traceback__)
                 raise
 
-    async def subscribe(self, timeout_sec: int | None = None) -> bool | None:
-        if timeout_sec is None:
-            # Check for device-specific quirk (e.g., HEOS 9-minute limit)
-            from dlna.quirks import get_device_quirks
-            quirks = get_device_quirks(self.device)
-            timeout_sec = quirks.get("subscription_timeout") or settings.dlna_subscribe_timeout
+    def effective_subscribe_timeout(self, timeout_sec: int | None = None) -> int:
+        if timeout_sec is not None:
+            return timeout_sec
+        # Check for device-specific quirk (e.g., HEOS 9-minute limit)
+        from dlna.quirks import get_device_quirks
+        quirks = get_device_quirks(self.device)
+        return quirks.get("subscription_timeout") or settings.dlna_subscribe_timeout
+
+    def _mark_subscribed(self, sid: str | None, effective_timeout: int) -> None:
+        self.sid = sid
+        now = datetime.now(timezone.utc)
+        self.next_subscribe_call_time = now + timedelta(seconds=(effective_timeout // 2))
+        self._subscription_expiry = now + timedelta(seconds=effective_timeout)
+        self._subscribe_failing = False
+
+    async def subscribe(self, timeout_sec: int | None = None, force: bool = False) -> bool | None:
+        effective_timeout = self.effective_subscribe_timeout(timeout_sec)
         if settings.host_ip is None:
             settings.host_ip = guess_local_ip()
         if settings.host_ip in (None, "0.0.0.0"):
             logger.warning("dlna subscribe no host ip")
             return False
-        if self.next_subscribe_call_time is not None:
+        if not force and self.next_subscribe_call_time is not None:
             if datetime.now(timezone.utc) < self.next_subscribe_call_time:
-                return
+                return None
+
+        request_timeout = aiohttp.ClientTimeout(total=settings.http_timeout_dlna)
+        # Log the first subscription; renewals happen every effective_timeout / 2.
+        quiet = self._subscription_expiry is not None or self._subscribe_failing
+        logger.log(logging.DEBUG if quiet else logging.INFO,
+                   "sub dlna device %s %s", self.device.name, self.service_type)
+
+        if self.sid is not None:
+            renew_headers = {
+                'User-Agent': 'SonoPlay/1.0',
+                'SID': self.sid,
+                'Timeout': f'Second-{effective_timeout}',
+            }
+            async with g.http.request("SUBSCRIBE", self.event_url, headers=renew_headers, timeout=request_timeout) as response:
+                if response.ok:
+                    self._mark_subscribed(response.headers.get("SID") or self.sid, effective_timeout)
+                    logger.debug("%s renewed subscription (%s), expires in %ds",
+                                 self.device.name, self.sid, effective_timeout)
+                    return True
+                logger.debug("dlna %s renew failed (HTTP %s), falling back to fresh subscribe",
+                             self.device.name, response.status)
+                self.sid = None
+
+        callback_host = settings.dlna_callback_host or settings.host_ip
         headers = {
             'Cache-Control': 'no-cache',
             'User-Agent': 'SonoPlay/1.0',
             'NT': 'upnp:event',
-            'Callback': '<http://' + (settings.dlna_callback_host or settings.host_ip) + ':' + str(settings.http_port) + '/dlna/callback/'
+            'Callback': '<http://' + callback_host + ':' + str(settings.http_port) + '/dlna/callback/'
                         + self.device.uuid + '>',
-            'Timeout': f'Second-{timeout_sec}'
+            'Timeout': f'Second-{effective_timeout}',
         }
-        # Log the first subscription; renewals happen every timeout_sec / 2.
-        quiet = self._subscription_expiry is not None or self._subscribe_failing
-        logger.log(logging.DEBUG if quiet else logging.INFO,
-                   "sub dlna device %s %s", self.device.name, self.service_type)
-        async with g.http.request("SUBSCRIBE", self.event_url, headers=headers) as response:
+        async with g.http.request("SUBSCRIBE", self.event_url, headers=headers, timeout=request_timeout) as response:
             if response.ok:
-                self.next_subscribe_call_time = datetime.now(timezone.utc) + timedelta(seconds=(timeout_sec // 2))
-                self._subscription_expiry = datetime.now(timezone.utc) + timedelta(seconds=timeout_sec)
-                self._subscribe_failing = False
-                logger.debug("%s subscribed, expires in %ds", self.device.name, timeout_sec)
+                self._mark_subscribed(response.headers.get("SID"), effective_timeout)
+                logger.debug("%s subscribed, expires in %ds", self.device.name, effective_timeout)
                 return True
             logger.log(logging.DEBUG if self._subscribe_failing else logging.WARNING,
                        "dlna %s subscribe failed: HTTP %s", self.device.name, response.status)
@@ -634,14 +664,23 @@ class DlnaDevice:
         logger.debug("%s wait_for_can_play: timeout after %.1fs", self.name, max_wait)
         return False
 
-    async def subscribe(self, service_type: str = UPNP_AVT_SERVICE_TYPE, timeout_sec: int = 120) -> bool | None:
+    async def subscribe(
+        self,
+        service_type: str = UPNP_AVT_SERVICE_TYPE,
+        timeout_sec: int | None = None,
+        force: bool = False,
+    ) -> bool | None:
         await self.get_data()
         service = self._get_service(service_type)
         if service is None:
             return False
-        return await service.subscribe(timeout_sec=timeout_sec)
+        return await service.subscribe(timeout_sec=timeout_sec, force=force)
 
-    async def loop_subscribe(self, service_type: str = UPNP_AVT_SERVICE_TYPE, timeout_sec: int = 120) -> None:
+    async def loop_subscribe(
+        self,
+        service_type: str = UPNP_AVT_SERVICE_TYPE,
+        timeout_sec: int | None = None,
+    ) -> None:
         service = self._get_service(service_type)
         if service is None or service.subscribed:
             return
@@ -658,29 +697,35 @@ class DlnaDevice:
             last_error = message
 
         while service.subscribed and service.subscribe_loop_token is token:
+            effective_timeout = service.effective_subscribe_timeout(timeout_sec)
             try:
-                subscribed = await self.subscribe(service_type=service_type, timeout_sec=timeout_sec)
+                subscribed = await self.subscribe(
+                    service_type=service_type,
+                    timeout_sec=effective_timeout,
+                    force=True,
+                )
                 if subscribed and last_error is not None:
                     logger.info("dlna %s subscribe loop recovered", self.name)
                     last_error = None
-                await asyncio.sleep(timeout_sec // 2)
+                await asyncio.sleep(effective_timeout // 2)
             except ClientConnectorError as exc:
                 log_error("connection error", exc)
                 if not service.subscribed:
                     break
-                await asyncio.sleep(min(timeout_sec, 15))
+                await asyncio.sleep(min(effective_timeout, 15))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 log_error("error", exc)
                 if not service.subscribed:
                     break
-                await asyncio.sleep(min(timeout_sec, 10))
+                await asyncio.sleep(min(effective_timeout, 10))
 
     def stop_subscribe(self, service_type: str = UPNP_AVT_SERVICE_TYPE) -> None:
         service = self._get_service(service_type)
         if service:
             service.subscribed = False
+            service.sid = None
 
     async def get_volume_info(self) -> None:
         await self.get_data()

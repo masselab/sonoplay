@@ -59,8 +59,11 @@ line-length = 120
 target-version = "py313"
 
 [tool.ruff.lint]
-# Enforce strict-typing rules (Any / cast) in CI; E/F/W/I have pre-existing violations in untouched files.
-select = ["ANN401", "TID251"]
+select = [
+    "W",       # pycodestyle warnings
+    "ANN401",  # no Any in annotations
+    "TID251",  # banned APIs (Any, cast)
+]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["ANN401", "TID251"]

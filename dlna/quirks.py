@@ -149,22 +149,22 @@ def _validate_quirks(quirks: Mapping[str, "JsonValue"] | DeviceQuirksInput) -> D
 
 def get_device_quirks(device: QuirkDeviceLike) -> DeviceQuirksDict:
     """Get merged quirks for a device (cached).
-    
+
     Priority: user overrides > built-in patterns > defaults
-    
+
     Args:
         device: DlnaDevice with uuid, manufacturer, model attributes
-        
+
     Returns:
         Dict of quirk settings
     """
     uuid = getattr(device, "uuid", None)
     if isinstance(uuid, str) and uuid and uuid in _quirks_cache:
         return _quirks_cache[uuid]
-    
+
     # Start with defaults
     quirks: DeviceQuirksDict = DEFAULT_QUIRKS.copy()
-    
+
     # Apply built-in patterns
     manufacturer = getattr(device, "manufacturer", None)
     model = getattr(device, "model", None)
@@ -173,13 +173,13 @@ def get_device_quirks(device: QuirkDeviceLike) -> DeviceQuirksDict:
         model if isinstance(model, str) else None,
     )
     quirks.update(_validate_quirks(builtin))
-    
+
     # Apply user overrides
     if isinstance(uuid, str) and uuid:
         user = _get_user_quirks(uuid)
         quirks.update(_validate_quirks(user))
         _quirks_cache[uuid] = quirks
-    
+
     return quirks
 
 
@@ -196,7 +196,7 @@ def set_device_quirk(uuid: str, quirk: str, value: QuirkValue) -> None:
     from settings import settings
     if quirk not in DEFAULT_QUIRKS:
         raise ValueError(f"Unknown quirk: {quirk}")
-    
+
     data = settings.load_data()
     device_data = data.get(uuid, {})
     raw_quirks = device_data.get("quirks")

@@ -488,7 +488,7 @@ class VirtualDlnaDevice:
         call: Callable[["DlnaDevice"], Awaitable[T]],
     ) -> T | None:
         from plex.adapters import adapter_by_device  # local import to avoid cycle
-        
+
         resolved, _ = await self._resolve_members()
         if not resolved:
             raise RuntimeError("Virtual device has no available members online")
@@ -676,7 +676,7 @@ class VirtualDlnaDevice:
     async def SetVolume(self, volume_value: int, client: aiohttp.ClientSession | None = None) -> bool:
         from plex.adapters import adapter_by_device  # local import to avoid cycle
         from dlna.virtual.volume import map_volume_to_device
-        
+
         resolved, _ = await self._resolve_members()
         active_devices = self._filter_active_devices(resolved)
         if not active_devices:
@@ -1026,7 +1026,7 @@ class VirtualDlnaDevice:
         for detail in details:
             status = detail.get("status", "offline")
             overall_status.append(status)
-        
+
 
         # Get stats ONLY from the virtual device's own adapter
         # (not from member devices - only when playing directly to virtual device)
@@ -1098,7 +1098,7 @@ class VirtualDlnaDevice:
             status_key = "degraded"
             status_class = "lamp-playing"
             status_label = "Degraded"
-        
+
 
         token = settings.get_token_for_uuid(self.uuid)
         binded = token is not None

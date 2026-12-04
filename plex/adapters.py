@@ -423,7 +423,7 @@ class DlnaState:
 
     def touch_access_time(self) -> None:
         """Explicitly mark that a client is actively using this device's state.
-        
+
         Call this from adapter code when handling user-initiated actions
         (polling, playback control) to keep the state loop running at high frequency.
         """
@@ -435,19 +435,19 @@ class DlnaState:
 
     def shutdown(self) -> None:
         """Cleanly stop the background polling thread.
-        
+
         This method is idempotent - safe to call multiple times.
         Wakes any sleeping thread to ensure prompt shutdown.
         """
         if self._thread_should_stop:
             return  # Already shutting down
-            
+
         self._thread_should_stop = True
-        
+
         # Wake the thread if it's sleeping
         running_loop = getattr(self, "running_loop", None)
         looping_event = getattr(self, "looping_wait_event", None)
-        
+
         if running_loop is not None and not running_loop.is_closed():
             def _wake() -> None:
                 if looping_event is not None:
@@ -459,7 +459,7 @@ class DlnaState:
                 pass
         elif looping_event is not None:
             looping_event.set()
-        
+
         # Wait for thread to finish
         if self.looping_thread is not None and self.looping_thread.is_alive():
             self.looping_thread.join(timeout=2.0)
@@ -761,60 +761,60 @@ class PlexDlnaAdapter:
 
     def _should_ignore_premature_stopped(self, changed_state: DotMap) -> bool:
         """Check if STOPPED state should be ignored as premature.
-        
+
         Many devices (Sony, Denon, recent TVs) emit STOPPED immediately after
         SetAVTransportURI but before Play command is sent. This causes the
         event subscription to be closed prematurely.
-        
+
         Source: LMS-uPnP #63, go2tv #43
-        
+
         Returns True if STOPPED should be ignored.
         """
         # Only check during active transport operations
         if self._active_operation_id == 0:
             return False
-        
+
         # Only filter STOPPED state changes
         if 'state' not in changed_state or changed_state.state != "STOPPED":
             return False
-        
+
         # Check quirk setting
         from dlna.quirks import get_device_quirks
         quirks = get_device_quirks(self.dlna)
         if not quirks.get("ignore_premature_stopped", True):
             return False
-        
+
         # If we've seen PLAYING, STOPPED is legitimate
         if self._seen_playing_since_operation:
             return False
-        
+
         # Safety timeout: if operation started >10s ago, accept STOPPED
         if self._operation_start_time:
             elapsed = time.monotonic() - self._operation_start_time
             if elapsed > 10.0:
                 logger.debug("%s accepting STOPPED after %.1fs timeout", self.dlna.name, elapsed)
                 return False
-        
+
         logger.debug("%s ignoring premature STOPPED (no PLAYING seen yet)", self.dlna.name)
         return True
 
     def _check_post_operation_false_stop(self, changed_state: DotMap) -> bool:
         """
         Detect and recover from spurious STOPPED state immediately after transport operation.
-        
+
         Sonos devices sometimes report PLAYING briefly, then STOPPED, causing playback
         to get stuck. This method detects when:
         1. State changed from PLAYING to STOPPED
         2. We recently finished a transport operation (within protection window)
         3. The track just started (elapsed is very low)
-        
+
         When detected, it triggers a retry of the current track.
         Returns True if false stop was detected and handled, False otherwise.
         """
         # Don't re-trigger while a recovery is already in progress
         if self._in_false_stop_recovery:
             return False
-        
+
         # Only check for PLAYING -> STOPPED transitions
         if 'state' not in changed_state:
             return False
@@ -822,31 +822,31 @@ class PlexDlnaAdapter:
             return False
         if changed_state.old.get('state') != "PLAYING":
             return False
-        
+
         # Check if we're within the post-operation protection window
         if self._last_operation_finish_time is None:
             return False
-        
+
         time_since_finish = time.monotonic() - self._last_operation_finish_time
         if time_since_finish > self._post_operation_protection_window:
             return False
-        
+
         elapsed = self.state.elapsed or 0
         duration = self.state.current_track_duration or 0
 
         if elapsed > 5000 and duration > 0 and (duration - elapsed) > 5000:
             return False
-        
+
         logger.info("%s detected false STOP %.2fs after transport operation (elapsed=%dms, duration=%dms), triggering recovery",
                     self.dlna.name, time_since_finish, elapsed, duration)
-        
+
         # Clear the finish time to prevent infinite retry loops
         self._last_operation_finish_time = None
-        
+
         # Suppress auto-next during recovery and guard against re-trigger
         self._suppress_auto_next = True
         self._in_false_stop_recovery = True
-        
+
         # Schedule recovery: replay the current track
         async def recover_playback() -> None:
             try:
@@ -858,7 +858,7 @@ class PlexDlnaAdapter:
             finally:
                 self._suppress_auto_next = False
                 self._in_false_stop_recovery = False
-        
+
         asyncio.run_coroutine_threadsafe(recover_playback(), self.loop)
         return True
 
@@ -964,7 +964,7 @@ class PlexDlnaAdapter:
         if changed_state and (__debug__ or 'elapsed' not in changed_state.keys() or len(changed_state.keys()) > 2 or
                               not (0 <= changed_state.elapsed - changed_state.old.elapsed <= 1000)):
             logger.debug("%s state change notified %s", self.dlna.name, changed_state.toDict())
-        
+
         reported_uri, reported_state = polled_transport or (changed_state.get('current_uri'), changed_state.get('state'))
         playing_other_uri = (
             self._active_operation_id and reported_state in ("PLAYING", "PAUSED_PLAYBACK")
@@ -976,7 +976,7 @@ class PlexDlnaAdapter:
                          self.dlna.name, reported_state, self._active_operation_id)
         elif reported_state == "PLAYING":
             self._seen_playing_since_operation = True
-        
+
         # Check for premature STOPPED that should be ignored (LMS-uPnP #63, go2tv #43)
         if self._should_ignore_premature_stopped(changed_state):
             # The STOPPED a device reports right after SetAVTransportURI can
@@ -987,7 +987,7 @@ class PlexDlnaAdapter:
                 self._active_operation_uri_confirmed = True
             self.state.update(state="TRANSITIONING")
             return
-        
+
         if self._active_operation_id:
             if reported_uri and reported_uri == self._active_target_uri:
                 self._active_operation_uri_confirmed = True
@@ -1137,7 +1137,7 @@ class PlexDlnaAdapter:
         # Skip stat tracking if this device is being controlled by a virtual device
         if self._controlled_by_virtual_device:
             return
-            
+
         if 'state' not in changed_state.keys():
             return
         now = datetime.now(timezone.utc)

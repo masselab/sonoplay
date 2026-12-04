@@ -29,7 +29,7 @@ def cleanup_expired_pins() -> int:
     """Remove expired PINs from cache. Returns count of removed entries."""
     now = datetime.now(timezone.utc)
     expired_uuids = []
-    
+
     for uuid, cached in _pin_cache.items():
         expires_str = cached.get('expires')
         if expires_str:
@@ -43,10 +43,10 @@ def cleanup_expired_pins() -> int:
                 expires = expires.replace(tzinfo=timezone.utc)
             if expires <= now:
                 expired_uuids.append(uuid)
-    
+
     for uuid in expired_uuids:
         del _pin_cache[uuid]
-    
+
     return len(expired_uuids)
 
 
@@ -55,10 +55,10 @@ def evict_if_needed() -> int:
     max_size = settings.pin_cache_max_size
     if len(_pin_cache) < max_size:
         return 0
-    
+
     # First, try to remove expired entries
     removed = cleanup_expired_pins()
-    
+
     # If still at or over limit, evict oldest by 'added' timestamp
     if len(_pin_cache) >= max_size:
         # Sort by 'added' timestamp, oldest first
@@ -70,23 +70,23 @@ def evict_if_needed() -> int:
         oldest_uuid = sorted_entries[0][0]
         del _pin_cache[oldest_uuid]
         removed += 1
-    
+
     return removed
 
 
 async def get_pin(device: PlexDeviceLike) -> tuple[str, str]:
     """Get a PIN for the device, using cached value if available and not expired"""
     now = datetime.now(timezone.utc)
-    
+
     # Evict if needed before adding new entry
     evict_if_needed()
-    
+
     # Check if we have a cached PIN that hasn't expired
     if device.uuid in _pin_cache:
         cached = _pin_cache[device.uuid]
         if cached['expires'] > now:
             return cached['pin'], cached['pin_id']
-    
+
     # Generate new PIN
     try:
         timeout = aiohttp.ClientTimeout(total=settings.http_timeout_plex_tv)
@@ -95,7 +95,7 @@ async def get_pin(device: PlexDeviceLike) -> tuple[str, str]:
             d = xml2dict(await p.text())
             pin_code = d.pin['@code']
             pin_id = d.pin['@id']
-            
+
             # Cache the PIN with added timestamp for LRU eviction
             _pin_cache[device.uuid] = {
                 'pin': pin_code,
@@ -103,7 +103,7 @@ async def get_pin(device: PlexDeviceLike) -> tuple[str, str]:
                 'expires': now + PIN_CACHE_DURATION,
                 'added': time.time()
             }
-            
+
             return pin_code, pin_id
     except asyncio.TimeoutError:
         logger.warning("Timeout getting PIN from plex.tv for %s", device.name)

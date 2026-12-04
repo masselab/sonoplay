@@ -18,7 +18,7 @@ def set_startup_time(t: float) -> None:
 @router.get("/health")
 async def health_check():
     """Health check endpoint for container monitoring.
-    
+
     Returns:
         dict: Health status with uptime
     """

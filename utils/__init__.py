@@ -50,16 +50,16 @@ UUID_PATTERN = DEVICE_ID_PATTERN
 
 def is_valid_device_uuid(uuid: str | None) -> bool:
     """Validate a device identifier format.
-    
+
     Accepts:
     - Standard UUID format: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
     - Virtual device format: virtual-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
     - Sonos RINCON format: RINCON_XXXXXXXXXXXX
     - Other DLNA device identifiers (alphanumeric, 8-64 chars)
-    
+
     Args:
         uuid: The device identifier string to validate
-        
+
     Returns:
         True if valid device identifier format, False otherwise
     """
@@ -70,18 +70,18 @@ def is_valid_device_uuid(uuid: str | None) -> bool:
 
 def require_valid_uuid(uuid: str | None) -> None:
     """Validate UUID format and raise HTTPException if invalid.
-    
+
     Use this at the start of endpoints that accept UUID parameters
     to ensure consistent 400 Bad Request responses for invalid UUIDs.
-    
+
     Args:
         uuid: The UUID string to validate
-        
+
     Raises:
         HTTPException: 400 status code if UUID format is invalid
     """
     from fastapi import HTTPException
-    
+
     if not is_valid_device_uuid(uuid):
         raise HTTPException(
             status_code=400,

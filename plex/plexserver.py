@@ -417,14 +417,14 @@ async def plex_status() -> dict[str, bool]:
         adapter = await adapter_by_device(d)
         if adapter.plex_bind_token is not None:
             return {"connected": True}
-    
+
     # Check if any virtual device has a Plex token
     virtual_devs = list_virtual_devices()
     for vd in virtual_devs:
         token = settings.get_token_for_uuid(vd.uuid)
         if token is not None:
             return {"connected": True}
-    
+
     return {"connected": False}
 
 
@@ -667,16 +667,16 @@ async def api_devices(request: Request) -> ApiDevicesResponseDict:
     """API endpoint that returns device list with extended metadata including current track info."""
     await guess_host_ip(request)
     devices_list: list[ApiDeviceEntryDict] = []
-    
+
     for d in devices:
         adapter = await adapter_by_device(d)
         stats = adapter.stats_snapshot()
-        
+
         # Get current track info if available
         current_track: ApiTrackInfoDict | None = None
         artwork_urls: list[str] = []
         plex_client: PlexClientInfoDict | None = None
-        
+
         # Get Plex client info if available
         if adapter.plex_lib and adapter.plex_lib.address:
             plex_client = {
@@ -685,7 +685,7 @@ async def api_devices(request: Request) -> ApiDevicesResponseDict:
                 'port': adapter.plex_lib.port,
                 'machine_id': adapter.plex_lib.machine_id
             }
-        
+
         if adapter.current_track_info:
             track = adapter.current_track_info
             current_track = {
@@ -700,7 +700,7 @@ async def api_devices(request: Request) -> ApiDevicesResponseDict:
                 'grandparentRatingKey': getattr(track, 'grandparentRatingKey', None),
                 'parentRatingKey': getattr(track, 'parentRatingKey', None),
             }
-            
+
             # Collect all available artwork URLs
             plex_lib = adapter.plex_lib
             if plex_lib and plex_lib.protocol and plex_lib.address:
@@ -708,14 +708,14 @@ async def api_devices(request: Request) -> ApiDevicesResponseDict:
                 track_key = getattr(track, 'key', None)
                 if track_key and plex_lib.machine_id:
                     current_track['plex_web_url'] = f"{plex_lib.protocol}://{plex_lib.address}:{plex_lib.port}/web/index.html#!/server/{plex_lib.machine_id}/details?key={track_key}"
-                
+
                 for attr in ['thumb', 'art', 'grandparentThumb', 'parentThumb']:
                     url = getattr(track, attr, None)
                     if url:
                         # Build full URL with Plex token
                         full_url = plex_lib.build_url(url, token=True)
                         artwork_urls.append(full_url)
-        
+
         device_data: ApiDeviceEntryDict = {
             'uuid': d.uuid,
             'name': d.name,
@@ -731,15 +731,15 @@ async def api_devices(request: Request) -> ApiDevicesResponseDict:
             'artwork_urls': artwork_urls,
             'plex_client': plex_client,
         }
-        
+
         # Add PIN info for unbinded devices
         if not device_data['binded']:
             pin, pin_id = await pin_login.get_pin(d)
             device_data['pin'] = pin
             device_data['pin_id'] = pin_id
-        
+
         devices_list.append(device_data)
-    
+
     return {
         "devices": devices_list,
         "total_devices": len(devices_list)
@@ -760,7 +760,7 @@ async def link_device(
     if device is None:
         raise HTTPException(404, f"device not found {uuid}")
     adapter = await adapter_by_device(device)
-    
+
     # Handle status check request (for "Check Link" button)
     if check_status == 'true':
         # Always verify with plex.tv, not just check local token
@@ -787,11 +787,11 @@ async def link_device(
                 # Network error or similar - assume still linked
                 logger.warning("Error verifying device link with plex.tv: %s", e)
                 return {"status": "linked", "message": "Device appears linked (unable to verify with plex.tv)"}
-        
+
         # Device is not linked or token was invalid - generate PIN
         pin, new_pin_id = await pin_login.get_pin(device)
         return {"status": "not_linked", "pin": pin, "pin_id": new_pin_id, "message": "Device is not linked"}
-    
+
     # Handle relink request
     if relink == 'true':
         # Remove the existing token to unlink the device
@@ -802,7 +802,7 @@ async def link_device(
         await adapter.update_plex_tv_connection()
         logger.info(f"Device unlinked from Plex: {device.name} ({uuid})")
         return {"status": "unlinked", "pin": pin, "pin_id": new_pin_id}
-    
+
     if pin_id:
         token = await pin_login.check_pin(pin_id, device)
         if token:

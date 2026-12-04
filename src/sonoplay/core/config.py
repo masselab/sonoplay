@@ -26,22 +26,22 @@ logger = logging.getLogger(__name__)
 
 def atomic_write_json[V: JsonValue](path: Path, data: Mapping[str, V]) -> None:
     """Write JSON data atomically using temp file + rename.
-    
+
     This prevents data corruption if the process is killed or crashes
     during a write operation.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    
+
     # Write to temp file in same directory (for atomic rename)
     temp_path = path.with_suffix(path.suffix + ".tmp")
-    
+
     try:
         with open(temp_path, mode="w") as f:
             json.dump(data, f, indent=4)
             f.flush()
             os.fsync(f.fileno())  # Ensure data is on disk
-        
+
         # Atomic rename (works on POSIX, overwrites target if exists)
         os.replace(temp_path, path)
     except Exception:
@@ -66,7 +66,7 @@ class Settings(BaseSettings):
     """Application configuration loaded from environment variables."""
 
     _data_cache: DataStoreMap | None = PrivateAttr(default=None)
-    
+
     http_port: int = 32488
     host_ip: str | None = None
     product: str = "SonoPlay"
@@ -88,13 +88,13 @@ class Settings(BaseSettings):
     # and max 48kHz sample rate. CD quality is 1411 kbps at 44.1kHz.
     audio_transcode_threshold_kbps: int | None = 1500  # Safe default for most DLNA
     audio_transcode_max_sample_rate_hz: int | None = 48000  # Max for Sonos/most DLNA
-    
+
     # HTTP timeout settings (in seconds)
     http_timeout_default: float = 10.0  # Default timeout for all requests
     http_timeout_connect: float = 5.0   # Connection timeout
     http_timeout_plex_tv: float = 10.0  # Timeout for plex.tv API requests
     http_timeout_dlna: float = 5.0      # Timeout for local DLNA device requests
-    
+
     # Subscription and polling settings
     subscriber_ttl_seconds: int = 300   # How long before idle subscribers are cleaned up
     dlna_subscribe_timeout: int = 120   # DLNA event subscription timeout

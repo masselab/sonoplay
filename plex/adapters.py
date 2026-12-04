@@ -249,6 +249,11 @@ class PlexLib:
 
 
 def _normalize_uri(uri: str | None) -> str:
+    """Return a comparable form of a renderer-reported URI.
+
+    Some renderers (HEOS) report the URI back HTML-escaped (``&amp;``), so a
+    raw string comparison would mistake our own track for a foreign one.
+    """
     if not uri:
         return ""
     return html.unescape(uri).strip()
@@ -1031,24 +1036,8 @@ class PlexDlnaAdapter:
                 logger.debug("%s ignoring STOP during active transport operation", self.dlna.name)
                 self.state.update(state="TRANSITIONING")
                 return
-        normalized_reported = _normalize_uri(reported_uri) if isinstance(reported_uri, str) else ""
-        if (
-            not self._active_operation_id
-            and not self._auto_next_in_flight
-            and not self._in_false_stop_recovery
-            and not self._controlled_by_virtual_device
-            and self.queue is not None
-            and self._last_finished_target_uri
-            and normalized_reported
-            and normalized_reported != _normalize_uri(self._last_finished_target_uri)
-        ):
-            logger.info("%s external playback detected, detaching Plex session", self.dlna.name)
-            self.queue = None
-            self.current_track_info = None
-            self._last_finished_target_uri = None
-            self._suppress_auto_next = True
-            self._last_operation_finish_time = None
-            self._schedule_external_takeover_notification()
+        if self._is_external_takeover(reported_uri):
+            self._detach_for_external_takeover()
             return
         if not changed_state:
             return
@@ -1059,26 +1048,43 @@ class PlexDlnaAdapter:
         if not n:
             asyncio.run_coroutine_threadsafe(self.state_changed(changed_state), self.loop)
 
-    async def _notify_external_takeover(self) -> None:
-        from plex.subscribe import sub_man
+    def _is_external_takeover(self, reported_uri: str | None) -> bool:
+        """Tell whether another source (Spotify, AirPlay, the vendor app...) took over the renderer.
 
+        True only when we are idle between our own transport operations and the
+        renderer reports a URI different from the last track we started.
+        """
+        if (
+            self._active_operation_id
+            or self._auto_next_in_flight
+            or self._in_false_stop_recovery
+            or self._controlled_by_virtual_device
+            or self.queue is None
+            or not self._last_finished_target_uri
+        ):
+            return False
+        reported = _normalize_uri(reported_uri)
+        return bool(reported) and reported != _normalize_uri(self._last_finished_target_uri)
+
+    def _detach_for_external_takeover(self) -> None:
+        """Drop the Plex session without calling Stop, so the new source keeps playing."""
+        logger.info("%s external playback detected, detaching Plex session", self.dlna.name)
+        self.queue = None
+        self.current_track_info = None
+        self._last_finished_target_uri = None
+        self._last_operation_finish_time = None
+        self._suppress_auto_next = True
+        self._release_state_waiters()
+        asyncio.run_coroutine_threadsafe(self._notify_session_detached(), self.loop)
+
+    def _release_state_waiters(self) -> None:
         while self.wait_state_change_events:
-            entry = self.wait_state_change_events.pop()
-            entry["event"].set()
-        sub_man.last_server_notify_state.pop(self.dlna.uuid, None)
-        await sub_man.notify_device_disconnected(self.dlna)
+            self.wait_state_change_events.pop()["event"].set()
 
-    def _schedule_external_takeover_notification(self) -> None:
-        if self.loop.is_closed():
-            return
-        try:
-            running_loop = asyncio.get_running_loop()
-        except RuntimeError:
-            running_loop = None
-        if running_loop is self.loop:
-            self.loop.create_task(self._notify_external_takeover())
-        else:
-            asyncio.run_coroutine_threadsafe(self._notify_external_takeover(), self.loop)
+    async def _notify_session_detached(self) -> None:
+        from plex.subscribe import sub_man  # circular import
+
+        await sub_man.notify_device_disconnected(self.dlna)
 
     async def state_changed(self, changed_state: DotMap) -> None:
         removed_event = []
@@ -1521,6 +1527,17 @@ class PlexDlnaAdapter:
         if state in ("PLAYING", "TRANSITIONING", "PAUSED_PLAYBACK"):
             self.state.touch_access_time()
         self.state.update(state=state, uri=uri, position=pos)
+
+    @property
+    def is_busy(self) -> bool:
+        """True while a Plex session is playing or a transport operation is in flight."""
+        if self.queue is None:
+            return False
+        return (
+            self.state.state in ("PLAYING", "TRANSITIONING")
+            or bool(self._active_operation_id)
+            or self._auto_next_in_flight
+        )
 
     @property
     def plex_state(self) -> str | None:

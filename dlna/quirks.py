@@ -14,7 +14,7 @@ import re
 from typing import TYPE_CHECKING, Protocol, TypedDict
 
 if TYPE_CHECKING:
-    from settings import JsonValue, settings
+    from settings import JsonValue
 
 logger = logging.getLogger(__name__)
 

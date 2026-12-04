@@ -61,6 +61,7 @@ target-version = "py313"
 [tool.ruff.lint]
 select = [
     "W",       # pycodestyle warnings
+    "F",       # pyflakes
     "ANN401",  # no Any in annotations
     "TID251",  # banned APIs (Any, cast)
 ]

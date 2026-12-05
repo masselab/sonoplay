@@ -1,10 +1,10 @@
 from collections.abc import Mapping
 import logging
 import re
-from typing import TYPE_CHECKING, Protocol, TypedDict
+from typing import Protocol, TypedDict
 
-if TYPE_CHECKING:
-    from settings.datastore import JsonValue
+from settings import settings
+from settings.datastore import JsonValue
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +92,6 @@ def _get_builtin_quirks(manufacturer: str | None, model: str | None) -> DeviceQu
 
 
 def _get_user_quirks(uuid: str) -> Mapping[str, "JsonValue"]:
-    from settings import settings
     data = settings.load_data()
     device_data = data.get(uuid, {})
     if not isinstance(device_data, Mapping):
@@ -169,7 +168,6 @@ def clear_quirks_cache(uuid: str | None = None) -> None:
 
 
 def set_device_quirk(uuid: str, quirk: str, value: QuirkValue) -> None:
-    from settings import settings
     if quirk not in DEFAULT_QUIRKS:
         raise ValueError(f"Unknown quirk: {quirk}")
 

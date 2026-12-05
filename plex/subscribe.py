@@ -6,7 +6,9 @@ import time
 
 import aiohttp
 
-from dlna.dlna_device import DlnaDevice, devices, get_device_by_uuid
+from dlna.device_events import on_device_disconnected
+from dlna.dlna_device import DlnaDevice, devices
+from dlna.registry import get_device_by_uuid
 from dlna.virtual.devices import VirtualDlnaDevice, list_virtual_devices
 from plex.adapters import AdapterStateDict, adapter_by_device, adapters
 from settings import settings
@@ -374,3 +376,9 @@ class Subscriber:
 
 sub_man = SubscribeManager()
 
+
+async def _tell_plex_clients_device_disconnected(device: DlnaDevice | VirtualDlnaDevice) -> None:
+    await sub_man.notify_device_disconnected(device)
+
+
+on_device_disconnected(_tell_plex_clients_device_disconnected)

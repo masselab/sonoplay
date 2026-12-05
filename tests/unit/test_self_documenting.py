@@ -88,3 +88,15 @@ def test_modules_import_from_defining_modules_without_all_reexports() -> None:
         if "__all__" in _assigned_names(node)
     ]
     assert not violations, "\n".join(violations)
+
+
+def test_imports_sit_at_module_level() -> None:
+    violations = [
+        f"{path.relative_to(REPO_ROOT)}:{node.lineno}: import inside {function.name}()"
+        for path in _checked_files()
+        for function in ast.walk(ast.parse(path.read_text()))
+        if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for node in ast.walk(function)
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+    ]
+    assert not violations, "\n".join(violations)

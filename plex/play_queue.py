@@ -1,9 +1,11 @@
 import logging
 import math
 from typing import TYPE_CHECKING, TypedDict
+from urllib.parse import quote
+import uuid
 
 from dotmap import DotMap
-from starlette.datastructures import URL, QueryParams
+from starlette.datastructures import URL
 
 if TYPE_CHECKING:
     from plex.adapters import PlexLib
@@ -39,19 +41,6 @@ class TrackInfoDict(TypedDict):
 
 
 class PlayQueue:
-
-    @classmethod
-    def from_url(cls, url: str) -> "PlayQueue":
-        from plex.adapters import PlexLib
-        parsed = URL(url)
-        plex_lib = PlexLib()
-        plex_lib.protocol = parsed.scheme
-        plex_lib.address = parsed.hostname or ""
-        plex_lib.port = str(parsed.port) if parsed.port is not None else ""
-        q = QueryParams(parsed.query)
-        plex_lib.token = q.get("X-Plex-Token") or ""
-        return PlayQueue(parsed.path + "?" + parsed.remove_query_params("X-Plex-Token").query,
-                         plex_lib)
 
     def __init__(self, container_key: str, plex_lib: "PlexLib") -> None:
         self.container_key = container_key
@@ -198,9 +187,6 @@ class PlayQueue:
         return client_id or DEFAULT_TRANSCODE_CLIENT_IDENTIFIER
 
     def build_transcode_url(self, track: DotMap) -> str:
-        from urllib.parse import quote
-        import uuid
-
         rating_key = track.ratingKey
         path_with_slashes_encoded = quote(f'/library/metadata/{rating_key}', safe='')
         unique_transcode_session_id = f"sonoplay-{uuid.uuid4().hex[:8]}"

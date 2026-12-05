@@ -1,13 +1,3 @@
-# dlna/quirks.py
-"""Device quirks registry for DLNA compatibility workarounds.
-
-Sources:
-- async_upnp_client: HEOS subscription timeout
-- LMS-uPnP #63: Sony/Denon premature STOPPED
-- go2tv #43: Sony HT-A9 workarounds
-- Original repo #10: Timeout for WAN playback
-"""
-
 from collections.abc import Mapping
 import logging
 import re
@@ -41,49 +31,49 @@ class QuirkDeviceLike(Protocol):
     uuid: str
 
 
-# Default quirk values
 DEFAULT_QUIRKS: DeviceQuirksDict = {
-    "ignore_premature_stopped": True,  # Most devices benefit from this
-    "wait_for_can_play": False,        # Only enable for slow devices
-    "subscription_timeout": None,       # None = use settings default
-    "detect_end_by_elapsed": False,     # For devices that don't report track end
-    "control_timeout": None,            # None = use settings default
+    "ignore_premature_stopped": True,
+    "wait_for_can_play": False,
+    "subscription_timeout": None,
+    "detect_end_by_elapsed": False,
+    "control_timeout": None,
 }
 
-# Known device quirks by manufacturer/model pattern
-# Format: (manufacturer_pattern, model_pattern) -> quirk overrides
-# Patterns are case-insensitive regexes
-KNOWN_DEVICE_QUIRKS: dict[tuple[str, str], DeviceQuirksInput] = {
-    # Sony devices: Emit STOPPED immediately after SetAVTransportURI
-    # Source: LMS-uPnP #63, go2tv #43
-    (r"sony", r".*"): {
-        "ignore_premature_stopped": True,
-        "wait_for_can_play": True,
-    },
-    # HEOS/Denon: 9-minute subscription timeout limit
-    # Source: async_upnp_client CHANGES.rst
-    (r"denon|heos", r".*"): {
-        "subscription_timeout": 540,
-        "ignore_premature_stopped": True,
-    },
-    # Marantz: Similar to Denon (same parent company)
-    (r"marantz", r".*"): {
-        "subscription_timeout": 540,
-        "ignore_premature_stopped": True,
-    },
-    # Bose SoundTouch: Never reports track end
-    # Source: LMS-uPnP userguide
-    (r"bose", r"soundtouch"): {
-        "detect_end_by_elapsed": True,
-    },
+ANY_MODEL_PATTERN = r".*"
+HEOS_MAX_SUBSCRIPTION_TIMEOUT_SECONDS = 540
+
+SONY_EMITS_STOPPED_RIGHT_AFTER_SET_AV_TRANSPORT_URI_LMS_UPNP_63_GO2TV_43: DeviceQuirksInput = {
+    "ignore_premature_stopped": True,
+    "wait_for_can_play": True,
+}
+DENON_HEOS_LIMIT_SUBSCRIPTIONS_TO_NINE_MINUTES_PER_ASYNC_UPNP_CLIENT: DeviceQuirksInput = {
+    "subscription_timeout": HEOS_MAX_SUBSCRIPTION_TIMEOUT_SECONDS,
+    "ignore_premature_stopped": True,
+}
+MARANTZ_SHARES_DENON_PARENT_COMPANY_LIMITS: DeviceQuirksInput = {
+    "subscription_timeout": HEOS_MAX_SUBSCRIPTION_TIMEOUT_SECONDS,
+    "ignore_premature_stopped": True,
+}
+BOSE_SOUNDTOUCH_NEVER_REPORTS_TRACK_END_PER_LMS_UPNP_USERGUIDE: DeviceQuirksInput = {
+    "detect_end_by_elapsed": True,
 }
 
-# Cache for resolved quirks per device UUID
+KNOWN_DEVICE_QUIRKS_BY_MANUFACTURER_AND_MODEL_REGEX: dict[tuple[str, str], DeviceQuirksInput] = {
+    (r"sony", ANY_MODEL_PATTERN): SONY_EMITS_STOPPED_RIGHT_AFTER_SET_AV_TRANSPORT_URI_LMS_UPNP_63_GO2TV_43,
+    (r"denon|heos", ANY_MODEL_PATTERN): DENON_HEOS_LIMIT_SUBSCRIPTIONS_TO_NINE_MINUTES_PER_ASYNC_UPNP_CLIENT,
+    (r"marantz", ANY_MODEL_PATTERN): MARANTZ_SHARES_DENON_PARENT_COMPANY_LIMITS,
+    (r"bose", r"soundtouch"): BOSE_SOUNDTOUCH_NEVER_REPORTS_TRACK_END_PER_LMS_UPNP_USERGUIDE,
+}
+
+SUBSCRIPTION_TIMEOUT_MIN_SECONDS = 60
+SUBSCRIPTION_TIMEOUT_MAX_SECONDS = 3600
+CONTROL_TIMEOUT_MIN_SECONDS = 1.0
+CONTROL_TIMEOUT_MAX_SECONDS = 60.0
+
 _quirks_cache: dict[str, DeviceQuirksDict] = {}
 
 
-def _match_pattern(pattern: str, value: str | None) -> bool:
-    """Check if value matches pattern (case-insensitive regex)."""
+def _matches_case_insensitive_regex(pattern: str, value: str | None) -> bool:
     if not isinstance(value, str):
         return False
     try:
@@ -93,16 +83,15 @@ def _match_pattern(pattern: str, value: str | None) -> bool:
 
 
 def _get_builtin_quirks(manufacturer: str | None, model: str | None) -> DeviceQuirksInput:
-    """Get built-in quirks matching device manufacturer/model."""
     quirks: DeviceQuirksInput = {}
-    for (mfr_pattern, model_pattern), device_quirks in KNOWN_DEVICE_QUIRKS.items():
-        if _match_pattern(mfr_pattern, manufacturer) and _match_pattern(model_pattern, model):
+    for (mfr_pattern, model_pattern), device_quirks in KNOWN_DEVICE_QUIRKS_BY_MANUFACTURER_AND_MODEL_REGEX.items():
+        manufacturer_matches = _matches_case_insensitive_regex(mfr_pattern, manufacturer)
+        if manufacturer_matches and _matches_case_insensitive_regex(model_pattern, model):
             quirks.update(device_quirks)
     return quirks
 
 
 def _get_user_quirks(uuid: str) -> Mapping[str, "JsonValue"]:
-    """Get user-configured quirks for device from settings."""
     from settings import settings
     data = settings.load_data()
     device_data = data.get(uuid, {})
@@ -113,19 +102,19 @@ def _get_user_quirks(uuid: str) -> Mapping[str, "JsonValue"]:
 
 
 def _validate_quirks(quirks: Mapping[str, "JsonValue"] | DeviceQuirksInput) -> DeviceQuirksInput:
-    """Validate and sanitize quirk values."""
     validated: DeviceQuirksInput = {}
     for key, value in quirks.items():
         if key not in DEFAULT_QUIRKS:
             logger.warning("Unknown quirk '%s' ignored", key)
             continue
-        # Type validation
         if key == "subscription_timeout":
             if value is None:
                 validated["subscription_timeout"] = None
             elif isinstance(value, (int, float, str)):
                 try:
-                    validated["subscription_timeout"] = min(max(int(value), 60), 3600)  # Clamp 60-3600
+                    validated["subscription_timeout"] = min(
+                        max(int(value), SUBSCRIPTION_TIMEOUT_MIN_SECONDS), SUBSCRIPTION_TIMEOUT_MAX_SECONDS
+                    )
                 except (TypeError, ValueError):
                     continue
             continue
@@ -134,7 +123,9 @@ def _validate_quirks(quirks: Mapping[str, "JsonValue"] | DeviceQuirksInput) -> D
                 validated["control_timeout"] = None
             elif isinstance(value, (int, float, str)):
                 try:
-                    validated["control_timeout"] = min(max(float(value), 1.0), 60.0)  # Clamp 1-60
+                    validated["control_timeout"] = min(
+                        max(float(value), CONTROL_TIMEOUT_MIN_SECONDS), CONTROL_TIMEOUT_MAX_SECONDS
+                    )
                 except (TypeError, ValueError):
                     continue
             continue
@@ -148,24 +139,12 @@ def _validate_quirks(quirks: Mapping[str, "JsonValue"] | DeviceQuirksInput) -> D
 
 
 def get_device_quirks(device: QuirkDeviceLike) -> DeviceQuirksDict:
-    """Get merged quirks for a device (cached).
-
-    Priority: user overrides > built-in patterns > defaults
-
-    Args:
-        device: DlnaDevice with uuid, manufacturer, model attributes
-
-    Returns:
-        Dict of quirk settings
-    """
     uuid = getattr(device, "uuid", None)
     if isinstance(uuid, str) and uuid and uuid in _quirks_cache:
         return _quirks_cache[uuid]
 
-    # Start with defaults
     quirks: DeviceQuirksDict = DEFAULT_QUIRKS.copy()
 
-    # Apply built-in patterns
     manufacturer = getattr(device, "manufacturer", None)
     model = getattr(device, "model", None)
     builtin = _get_builtin_quirks(
@@ -174,17 +153,15 @@ def get_device_quirks(device: QuirkDeviceLike) -> DeviceQuirksDict:
     )
     quirks.update(_validate_quirks(builtin))
 
-    # Apply user overrides
     if isinstance(uuid, str) and uuid:
-        user = _get_user_quirks(uuid)
-        quirks.update(_validate_quirks(user))
+        user_overrides = _get_user_quirks(uuid)
+        quirks.update(_validate_quirks(user_overrides))
         _quirks_cache[uuid] = quirks
 
     return quirks
 
 
 def clear_quirks_cache(uuid: str | None = None) -> None:
-    """Clear cached quirks (call after user changes settings)."""
     if uuid:
         _quirks_cache.pop(uuid, None)
     else:
@@ -192,7 +169,6 @@ def clear_quirks_cache(uuid: str | None = None) -> None:
 
 
 def set_device_quirk(uuid: str, quirk: str, value: QuirkValue) -> None:
-    """Set a user quirk override for a device."""
     from settings import settings
     if quirk not in DEFAULT_QUIRKS:
         raise ValueError(f"Unknown quirk: {quirk}")

@@ -4,5 +4,3 @@
 # This file is part of plexdlnaplayer-enhanced, a fork of plexdlnaplayer.
 # Original project: https://github.com/songchenwen/plexdlnaplayer
 
-"""Virtual DLNA device management."""
-

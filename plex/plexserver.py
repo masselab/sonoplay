@@ -56,7 +56,7 @@ from dlna.virtual.devices import (
     update_virtual_device,
 )
 from plex import pin_login
-from plex.adapters import adapter_by_device
+from plex.adapters import PlexDlnaAdapter, adapter_by_device
 from plex.gdm import PlexGDM
 from plex.subscribe import TIMELINE_STOPPED, format_timeline_state, sub_man
 from settings import settings
@@ -64,23 +64,13 @@ from settings.datastore import JsonObject
 from utils import g, plex_server_response_headers, require_valid_uuid, timeline_poll_headers, xml2dict
 from version import VERSION
 
-# Security note: This application assumes deployment on a trusted LAN.
-# CORS is not enforced because:
-# 1. The app runs on a home network behind NAT/firewall
-# 2. DLNA devices require direct network access anyway
-# 3. Plex authentication provides the main security boundary
-
-# If exposing to untrusted networks, add CORS middleware.
-
 XML_HEADER = '<?xml version="1.0" encoding="UTF-8"?>\n'
 XML_OK = XML_HEADER + '<Response code="200" status="OK"/>'
 
 templates = Jinja2Templates(directory="templates")
 
-# Server startup time for health endpoint
 _startup_time: float = 0.0
 
-# Logger for security-relevant events
 logger = logging.getLogger(__name__)
 
 
@@ -229,9 +219,13 @@ async def handle_device_unreachable(request: Request, exc: ClientConnectionError
     )
 
 
-# Last discovery error per location URL. SSDP announcements repeat every
-# minute or so, and logging the same rejection each time buries the events
-# that matter. A new or different error is still logged.
+PLEX_TV_TOKEN_REVOKED_STATUSES = (401, 403, 404)
+
+
+def _assumed_linked_unverified() -> dict[str, str]:
+    return {"status": "linked", "message": "Device appears linked (unable to verify with plex.tv)"}
+
+
 _DISCOVERY_ERROR_LIMIT = 128
 _DISCOVERY_ERROR_TTL = 600
 _discovery_errors: OrderedDict[str, tuple[int, float]] = OrderedDict()
@@ -250,7 +244,10 @@ async def on_new_dlna_device(location_url: str) -> None:
         signature = hash((type(exc), message))
         now = time.monotonic()
         previous_signature, last_logged = _discovery_errors.get(location_url, (None, 0))
-        if previous_signature != signature or now - last_logged >= _DISCOVERY_ERROR_TTL:
+        same_rejection_logged_on_recent_ssdp_announcement = (
+            previous_signature == signature and now - last_logged < _DISCOVERY_ERROR_TTL
+        )
+        if not same_rejection_logged_on_recent_ssdp_announcement:
             logger.log(
                 logging.INFO if isinstance(exc, NotARendererError) else logging.WARNING,
                 "ignoring UPnP device at %s: %s" if isinstance(exc, NotARendererError)
@@ -392,7 +389,6 @@ async def on_shutdown() -> None:
 
 @s.get("/health")
 async def health() -> HealthResponseDict:
-    """Health check endpoint for monitoring."""
     virtual_devs = list_virtual_devices()
     return {
         "status": "ok",
@@ -408,14 +404,11 @@ async def health() -> HealthResponseDict:
 
 @s.get("/api/plex-status")
 async def plex_status() -> dict[str, bool]:
-    """Check if any device is connected to Plex."""
-    # Check if any physical device has a Plex token
     for d in devices:
         adapter = await adapter_by_device(d)
         if adapter.plex_bind_token is not None:
             return {"connected": True}
 
-    # Check if any virtual device has a Plex token
     virtual_devs = list_virtual_devices()
     for vd in virtual_devs:
         token = settings.get_token_for_uuid(vd.uuid)
@@ -427,7 +420,6 @@ async def plex_status() -> dict[str, bool]:
 
 @s.post("/api/plex-disconnect")
 async def api_plex_disconnect() -> DisconnectResponseDict:
-    """Unlink all devices (physical and virtual) from Plex."""
     unlinked = 0
     for d in devices:
         adapter = await adapter_by_device(d)
@@ -573,17 +565,8 @@ async def api_update_onboarding_state(payload: OnboardingStateUpdate) -> Onboard
     }
 
 
-# ===================== Audio Settings API =====================
-
-@s.get("/api/audio-settings")
-async def api_get_audio_settings() -> AudioSettingsResponseDict:
-    """Get current audio transcoding settings."""
-    stored = settings.datastore.get_audio_settings()
+def _audio_slider_presets_for_ui() -> AudioPresetsDict:
     return {
-        "bitrate_kbps": stored.get("bitrate_kbps"),
-        "sample_rate_hz": stored.get("sample_rate_hz"),
-        # Include info about the slider ranges for the UI
-        "presets": {
             "bitrate": [
                 {"value": 0, "label": "Disabled", "description": "No bitrate limit"},
                 {"value": 320, "label": "320 kbps", "description": "High-quality MP3"},
@@ -601,18 +584,25 @@ async def api_get_audio_settings() -> AudioSettingsResponseDict:
                 {"value": 192000, "label": "192 kHz", "description": "Studio quality"},
             ]
         }
+
+
+@s.get("/api/audio-settings")
+async def api_get_audio_settings() -> AudioSettingsResponseDict:
+    stored = settings.datastore.get_audio_settings()
+    return {
+        "bitrate_kbps": stored.get("bitrate_kbps"),
+        "sample_rate_hz": stored.get("sample_rate_hz"),
+        "presets": _audio_slider_presets_for_ui(),
     }
 
 
 @s.post("/api/audio-settings")
 async def api_update_audio_settings(payload: AudioSettingsUpdate) -> AudioSettingsUpdateResponseDict:
-    """Update audio transcoding settings."""
     settings.datastore.set_audio_settings(
         bitrate_kbps=payload.bitrate_kbps,
         sample_rate_hz=payload.sample_rate_hz
     )
 
-    # Update the runtime settings object so changes take effect immediately
     _apply_stored_audio_settings()
     stored = settings.datastore.get_audio_settings()
     return {
@@ -627,7 +617,7 @@ async def api_create_virtual_device(payload: VirtualDeviceCreatePayload) -> Virt
     try:
         summary = await create_virtual_device(payload.name.strip(), payload.member_uuids)
         logger.info(f"Virtual device created: {summary.get('name', 'unknown')} ({summary.get('uuid', 'unknown')})")
-    except Exception as exc:  # Translate known errors
+    except Exception as exc:
         _virtual_device_error_to_http(exc)
     return summary
 
@@ -661,7 +651,6 @@ async def api_delete_virtual_device(virtual_uuid: str) -> Response:
 
 @s.get("/api/devices")
 async def api_devices(request: Request) -> ApiDevicesResponseDict:
-    """API endpoint that returns device list with extended metadata including current track info."""
     await guess_host_ip(request)
     devices_list: list[ApiDeviceEntryDict] = []
 
@@ -669,12 +658,10 @@ async def api_devices(request: Request) -> ApiDevicesResponseDict:
         adapter = await adapter_by_device(d)
         stats = adapter.stats_snapshot()
 
-        # Get current track info if available
         current_track: ApiTrackInfoDict | None = None
         artwork_urls: list[str] = []
         plex_client: PlexClientInfoDict | None = None
 
-        # Get Plex client info if available
         if adapter.plex_lib and adapter.plex_lib.address:
             plex_client = {
                 'protocol': adapter.plex_lib.protocol,
@@ -698,20 +685,16 @@ async def api_devices(request: Request) -> ApiDevicesResponseDict:
                 'parentRatingKey': getattr(track, 'parentRatingKey', None),
             }
 
-            # Collect all available artwork URLs
             plex_lib = adapter.plex_lib
             if plex_lib and plex_lib.protocol and plex_lib.address:
-                # Add Plex web URL for the track
                 track_key = getattr(track, 'key', None)
                 if track_key and plex_lib.machine_id:
                     current_track['plex_web_url'] = f"{plex_lib.protocol}://{plex_lib.address}:{plex_lib.port}/web/index.html#!/server/{plex_lib.machine_id}/details?key={track_key}"
 
                 for attr in ['thumb', 'art', 'grandparentThumb', 'parentThumb']:
-                    url = getattr(track, attr, None)
-                    if url:
-                        # Build full URL with Plex token
-                        full_url = plex_lib.build_url(url, token=True)
-                        artwork_urls.append(full_url)
+                    artwork_path = getattr(track, attr, None)
+                    if artwork_path:
+                        artwork_urls.append(plex_lib.build_url(artwork_path, token=True))
 
         device_data: ApiDeviceEntryDict = {
             'uuid': d.uuid,
@@ -729,7 +712,6 @@ async def api_devices(request: Request) -> ApiDevicesResponseDict:
             'plex_client': plex_client,
         }
 
-        # Add PIN info for unbinded devices
         if not device_data['binded']:
             pin, pin_id = await pin_login.get_pin(d)
             device_data['pin'] = pin
@@ -741,6 +723,31 @@ async def api_devices(request: Request) -> ApiDevicesResponseDict:
         "devices": devices_list,
         "total_devices": len(devices_list)
     }
+
+
+async def _verify_link_with_plex_tv(
+    device: DlnaDevice | VirtualDlnaDevice,
+    adapter: PlexDlnaAdapter,
+    uuid: str,
+) -> dict[str, str] | None:
+    if not adapter.plex_bind_token:
+        return None
+    try:
+        async with g.http.get(
+            f"https://plex.tv/devices/{device.uuid}",
+            headers={"X-Plex-Token": adapter.plex_bind_token}
+        ) as response:
+            if response.status == 200:
+                return {"status": "linked", "message": "Device is currently linked"}
+            if response.status in PLEX_TV_TOKEN_REVOKED_STATUSES:
+                settings.set_token_for_uuid(uuid, None)
+                adapter.plex_bind_token = None
+                pin_login.clear_pin_cache(uuid)
+                return None
+            return _assumed_linked_unverified()
+    except Exception as e:
+        logger.warning("Error verifying device link with plex.tv: %s", e)
+        return _assumed_linked_unverified()
 
 
 @s.post("/", response_model=None)
@@ -758,42 +765,15 @@ async def link_device(
         raise HTTPException(404, f"device not found {uuid}")
     adapter = await adapter_by_device(device)
 
-    # Handle status check request (for "Check Link" button)
     if check_status == 'true':
-        # Always verify with plex.tv, not just check local token
-        if adapter.plex_bind_token:
-            # Verify the token is still valid with plex.tv
-            try:
-                async with g.http.get(
-                    f"https://plex.tv/devices/{device.uuid}",
-                    headers={"X-Plex-Token": adapter.plex_bind_token}
-                ) as response:
-                    if response.status == 200:
-                        # Token is valid
-                        return {"status": "linked", "message": "Device is currently linked"}
-                    elif response.status in [401, 403, 404]:
-                        # Token is invalid or device was unlinked - clear it
-                        settings.set_token_for_uuid(uuid, None)
-                        adapter.plex_bind_token = None
-                        pin_login.clear_pin_cache(uuid)
-                        # Fall through to generate new PIN below
-                    else:
-                        # Other error - assume still linked but warn
-                        return {"status": "linked", "message": "Device appears linked (unable to verify with plex.tv)"}
-            except Exception as e:
-                # Network error or similar - assume still linked
-                logger.warning("Error verifying device link with plex.tv: %s", e)
-                return {"status": "linked", "message": "Device appears linked (unable to verify with plex.tv)"}
-
-        # Device is not linked or token was invalid - generate PIN
+        link_status = await _verify_link_with_plex_tv(device, adapter, uuid)
+        if link_status is not None:
+            return link_status
         pin, new_pin_id = await pin_login.get_pin(device)
         return {"status": "not_linked", "pin": pin, "pin_id": new_pin_id, "message": "Device is not linked"}
 
-    # Handle relink request
     if relink == 'true':
-        # Remove the existing token to unlink the device
         settings.set_token_for_uuid(uuid, None)
-        # Clear cached PIN and generate a new one
         pin_login.clear_pin_cache(uuid)
         pin, new_pin_id = await pin_login.get_pin(device)
         await adapter.update_plex_tv_connection()
@@ -804,13 +784,11 @@ async def link_device(
         token = await pin_login.check_pin(pin_id, device)
         if token:
             settings.set_token_for_uuid(uuid, token)
-            # Clear the cached PIN after successful linking
             pin_login.clear_pin_cache(uuid)
             await adapter.update_plex_tv_connection()
             logger.info(f"Device linked to Plex: {device.name} ({uuid})")
             return {"status": "linked", "message": "Device successfully linked"}
         else:
-            # Get the PIN to return it to the user
             pin, _ = await pin_login.get_pin(device)
             return {
                 "status": "not_linked",
@@ -1148,8 +1126,6 @@ async def mirror(target_uuid: str = Header(None, alias="x-plex-target-client-ide
 
 
 class SuppressNoisyHTTPLogsFilter(logging.Filter):
-    """Hide successful polling and event requests while keeping failures."""
-
     _QUIET_GET_PATHS = {"/api/devices", "/player/timeline/poll", "/health", "/resources"}
 
     @override
@@ -1158,7 +1134,8 @@ class SuppressNoisyHTTPLogsFilter(logging.Filter):
         if not isinstance(args, tuple) or len(args) != 5:
             return True
         _, method, target, _, status = args
-        if not isinstance(status, int) or status >= 400:
+        request_failed = not isinstance(status, int) or status >= 400
+        if request_failed:
             return True
         path = str(target).split("?", 1)[0]
         if method == "GET" and path in self._QUIET_GET_PATHS:

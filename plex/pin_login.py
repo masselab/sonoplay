@@ -24,24 +24,21 @@ _pin_cache: dict[str, PinCacheEntry] = {}
 PIN_CACHE_DURATION = timedelta(minutes=15)
 
 
+def _as_aware_datetime(expires: datetime | str) -> datetime:
+    parsed = datetime.fromisoformat(expires) if isinstance(expires, str) else expires
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed
+
+
 def cleanup_expired_pins() -> int:
-    """Remove expired PINs from cache. Returns count of removed entries."""
     now = datetime.now(UTC)
     expired_uuids = []
 
     for uuid, cached in _pin_cache.items():
-        expires_str = cached.get('expires')
-        if expires_str:
-            # Handle both datetime objects and ISO strings
-            if isinstance(expires_str, str):
-                expires = datetime.fromisoformat(expires_str)
-            else:
-                expires = expires_str
-            # Ensure timezone-aware comparison
-            if expires.tzinfo is None:
-                expires = expires.replace(tzinfo=UTC)
-            if expires <= now:
-                expired_uuids.append(uuid)
+        expires = cached.get('expires')
+        if expires and _as_aware_datetime(expires) <= now:
+            expired_uuids.append(uuid)
 
     for uuid in expired_uuids:
         del _pin_cache[uuid]
@@ -49,44 +46,39 @@ def cleanup_expired_pins() -> int:
     return len(expired_uuids)
 
 
+def _evict_least_recently_added() -> None:
+    oldest_uuid = min(_pin_cache.items(), key=lambda entry: entry[1].get('added', 0))[0]
+    del _pin_cache[oldest_uuid]
+
+
 def evict_if_needed() -> int:
-    """Evict oldest entries if cache is at max size. Returns count of evicted entries."""
     max_size = settings.pin_cache_max_size
     if len(_pin_cache) < max_size:
         return 0
 
-    # First, try to remove expired entries
     removed = cleanup_expired_pins()
-
-    # If still at or over limit, evict oldest by 'added' timestamp
     if len(_pin_cache) >= max_size:
-        # Sort by 'added' timestamp, oldest first
-        sorted_entries = sorted(
-            _pin_cache.items(),
-            key=lambda x: x[1].get('added', 0)
-        )
-        # Remove oldest entry
-        oldest_uuid = sorted_entries[0][0]
-        del _pin_cache[oldest_uuid]
+        _evict_least_recently_added()
         removed += 1
 
     return removed
 
 
-async def get_pin(device: PlexDeviceLike) -> tuple[str, str]:
-    """Get a PIN for the device, using cached value if available and not expired"""
-    now = datetime.now(UTC)
+def _cached_unexpired_pin(device_uuid: str, now: datetime) -> tuple[str, str] | None:
+    cached = _pin_cache.get(device_uuid)
+    if cached is not None and cached['expires'] > now:
+        return cached['pin'], cached['pin_id']
+    return None
 
-    # Evict if needed before adding new entry
+
+async def get_pin(device: PlexDeviceLike) -> tuple[str, str]:
+    now = datetime.now(UTC)
     evict_if_needed()
 
-    # Check if we have a cached PIN that hasn't expired
-    if device.uuid in _pin_cache:
-        cached = _pin_cache[device.uuid]
-        if cached['expires'] > now:
-            return cached['pin'], cached['pin_id']
+    cached_pin = _cached_unexpired_pin(device.uuid, now)
+    if cached_pin is not None:
+        return cached_pin
 
-    # Generate new PIN
     try:
         timeout = aiohttp.ClientTimeout(total=settings.http_timeout_plex_tv)
         async with g.http.post(PINS, headers=pms_header(device), timeout=timeout) as p:
@@ -95,7 +87,6 @@ async def get_pin(device: PlexDeviceLike) -> tuple[str, str]:
             pin_code = d.pin['@code']
             pin_id = d.pin['@id']
 
-            # Cache the PIN with added timestamp for LRU eviction
             _pin_cache[device.uuid] = {
                 'pin': pin_code,
                 'pin_id': pin_id,

@@ -9,13 +9,16 @@ if TYPE_CHECKING:
     from plex.adapters import PlexLib
 
 from settings import settings
-from utils import DEFAULT_AUDIO_MIME_TYPE, build_didl_lite_metadata, g, mime_type_for_container
+from utils import TRANSCODED_STREAM_MIME_TYPE, build_didl_lite_metadata, g, mime_type_for_container
 
 logger = logging.getLogger(__name__)
 
 UNLIMITED = math.inf
 
 MIN_QUEUE_GAP = 25
+
+DEFAULT_TRANSCODE_CLIENT_IDENTIFIER = 'sonoplay-default'
+SONOS_PLAYABLE_UNIVERSAL_TRANSCODE_PATH = "/audio/:/transcode/universal/start.mp3"
 
 
 class TrackInfoDict(TypedDict):
@@ -188,41 +191,24 @@ class PlayQueue:
                 await self.set_selected_offset(idx + (self.start_offset or 0))
                 break
 
+    def _transcode_client_identifier(self) -> str:
+        client_id = getattr(self.plex_lib, 'client_identifier', None)
+        if not client_id and hasattr(self.plex_lib, 'device') and self.plex_lib.device:
+            client_id = getattr(self.plex_lib.device, 'uuid', DEFAULT_TRANSCODE_CLIENT_IDENTIFIER)
+        return client_id or DEFAULT_TRANSCODE_CLIENT_IDENTIFIER
+
     def build_transcode_url(self, track: DotMap) -> str:
-        """
-        Build a Plex transcode URL that Sonos can play.
-
-        Uses Plex's universal transcode endpoint. Requires session ID,
-        protocol, and client identifier for Plex to accept the request.
-
-        Args:
-            track: The track object containing ratingKey
-
-        Returns:
-            URL string for transcoded audio stream
-        """
         from urllib.parse import quote
         import uuid
 
         rating_key = track.ratingKey
+        path_with_slashes_encoded = quote(f'/library/metadata/{rating_key}', safe='')
+        unique_transcode_session_id = f"sonoplay-{uuid.uuid4().hex[:8]}"
+        client_id = self._transcode_client_identifier()
 
-        # URL-encode the path (slashes become %2F)
-        encoded_path = quote(f'/library/metadata/{rating_key}', safe='')
-
-        # Generate a unique session ID for this transcode request
-        session_id = f"sonoplay-{uuid.uuid4().hex[:8]}"
-
-        # Get client identifier from plex_lib if available
-        client_id = getattr(self.plex_lib, 'client_identifier', None)
-        if not client_id and hasattr(self.plex_lib, 'device') and self.plex_lib.device:
-            client_id = getattr(self.plex_lib.device, 'uuid', 'sonoplay-default')
-        if not client_id:
-            client_id = 'sonoplay-default'
-
-        # Build query with required parameters for Plex transcode
-        query_parts = [
-            f"path={encoded_path}",
-            f"session={session_id}",
+        parameters_plex_requires_to_accept_transcode = [
+            f"path={path_with_slashes_encoded}",
+            f"session={unique_transcode_session_id}",
             "protocol=http",
             "directPlay=0",
             "directStream=0",
@@ -234,28 +220,14 @@ class PlayQueue:
             "X-Plex-Platform=Chrome",
             f"X-Plex-Client-Identifier={client_id}",
         ]
-        query = "&".join(query_parts)
+        query = "&".join(parameters_plex_requires_to_accept_transcode)
 
-        # Build base URL - use .mp3 suffix for Sonos compatibility
-        # Sonos requires a recognized audio file extension
-        base_path = "/audio/:/transcode/universal/start.mp3"
-
-        return self._build_stream_url(f"{base_path}?{query}")
+        return self._build_stream_url(f"{SONOS_PLAYABLE_UNIVERSAL_TRANSCODE_PATH}?{query}")
 
     def _build_stream_url(self, resource: str) -> str:
         return self.plex_lib.build_url(resource, token=True)
 
     def url_for_track(self, track: DotMap, force_transcode: bool = False) -> str:
-        """
-        Get the URL for a track, using transcoding if needed.
-
-        Args:
-            track: The track object containing media information
-            force_transcode: If True, returns a Plex transcode URL
-
-        Returns:
-            The URL string for playing the track
-        """
         if force_transcode:
             logger.info("Using Plex transcode for high-bitrate track: %s", getattr(track, 'title', 'Unknown'))
             return self.build_transcode_url(track)
@@ -263,7 +235,6 @@ class PlayQueue:
         return self._build_stream_url(track.Media[0].Part[0].key)
 
     def _album_art_uri_for_track(self, track: DotMap) -> str | None:
-        """Return a full album art URL for the track, or None if unavailable."""
         artwork_path: str | None = None
         for attr in ("thumb", "parentThumb", "grandparentThumb", "art"):
             candidate = getattr(track, attr, None)
@@ -282,69 +253,53 @@ class PlayQueue:
             return None
         return self.plex_lib.build_url(artwork_path, token=True)
 
+    @staticmethod
+    def _source_mime_type(track: DotMap) -> str:
+        part = None
+        media = track.Media[0] if hasattr(track, 'Media') and track.Media else None
+        if media is not None and hasattr(media, 'Part') and media.Part:
+            part = media.Part[0]
+        container = getattr(part, 'container', None) or getattr(media, 'container', None)
+        return mime_type_for_container(container)
+
     def metadata_for_track(self, track: DotMap, url: str, force_transcode: bool = False) -> str:
-        """
-        Build DIDL-Lite CurrentURIMetaData for a track.
+        served_mime_type = TRANSCODED_STREAM_MIME_TYPE if force_transcode else self._source_mime_type(track)
 
-        Renderers like Samsung soundbars/TVs reject SetAVTransportURI when
-        metadata is empty, so this describes the track (title/artist/album)
-        and, importantly, the res protocolInfo the actual stream will be
-        served as - a transcoded track is always audio/mpeg regardless of
-        the source container.
-        """
-        if force_transcode:
-            mime_type = DEFAULT_AUDIO_MIME_TYPE
-        else:
-            part = None
-            media = track.Media[0] if hasattr(track, 'Media') and track.Media else None
-            if media is not None and hasattr(media, 'Part') and media.Part:
-                part = media.Part[0]
-            container = getattr(part, 'container', None) or getattr(media, 'container', None)
-            mime_type = mime_type_for_container(container)
-
-        return build_didl_lite_metadata(
+        metadata_samsung_renderers_require_for_set_av_transport_uri = build_didl_lite_metadata(
             item_id=getattr(track, 'ratingKey', None),
             title=getattr(track, 'title', None) or 'Unknown Title',
             url=url,
-            mime_type=mime_type,
+            mime_type=served_mime_type,
             artist=getattr(track, 'grandparentTitle', None),
             album=getattr(track, 'parentTitle', None),
             album_art_uri=self._album_art_uri_for_track(track),
             duration_ms=getattr(track, 'duration', None),
         )
+        return metadata_samsung_renderers_require_for_set_av_transport_uri
 
     def is_track_playable(self, track: DotMap) -> bool:
-        """
-        Check if a track is playable based on bitrate/sample rate thresholds.
-        Returns True if playable, False if it should be skipped.
-        """
-        # Get configured thresholds
         threshold_kbps = settings.audio_transcode_threshold_kbps
         sample_limit_hz = settings.audio_transcode_max_sample_rate_hz
 
-        # If no thresholds configured, allow everything
         if not threshold_kbps and not sample_limit_hz:
             return True
 
         try:
-            # Extract media info
             media = track.Media[0] if hasattr(track, 'Media') and track.Media else None
             if not media:
-                return True  # No media info, assume playable
+                return True
 
-            # Check bitrate
             bitrate = getattr(media, 'bitrate', None)
             if bitrate and threshold_kbps and bitrate > threshold_kbps:
                 return False
 
-            # Check sample rate
             sample_rate = getattr(media, 'audioSampleRate', None)
             if sample_rate and sample_limit_hz and sample_rate > sample_limit_hz:
                 return False
 
             return True
         except Exception:
-            return True  # On error, assume playable
+            return True
 
     async def allow_shuffle(self) -> bool:
         info = await self.get_info()

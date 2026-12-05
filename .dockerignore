@@ -12,7 +12,6 @@
 
 # Runtime: application code
 !main.py
-!logging_config.py
 !version.py
 !plex/
 !dlna/

@@ -1,5 +1,5 @@
-from logging_config import configure_logging
 from plex.plexserver import start_plex_server
+from sonoplay.core.logging import configure_logging
 from version import print_banner
 
 

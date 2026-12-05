@@ -7,7 +7,7 @@ import tomllib
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHECKED_DIRS = ("dlna", "plex", "settings", "src", "utils", "tests")
-CHECKED_ROOT_FILES = ("main.py", "logging_config.py", "version.py")
+CHECKED_ROOT_FILES = ("main.py", "version.py")
 LICENSE_MARKER = re.compile(r"SPDX-License-Identifier|Copyright|This file is part of|Original project")
 DOCSTRING_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 

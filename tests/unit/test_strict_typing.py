@@ -7,7 +7,7 @@ import tokenize
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 FIRST_PARTY_DIRS = ("dlna", "plex", "settings", "src", "utils")
-FIRST_PARTY_FILES = ("main.py", "logging_config.py", "version.py")
+FIRST_PARTY_FILES = ("main.py", "version.py")
 IGNORE_COMMENT_RE = re.compile(r"#\s*(?:type|pyrefly):\s*ignore\b")
 
 

@@ -595,7 +595,7 @@ class DlnaDevice:
 
     async def _find_service_by_action(self, action: str) -> DlnaDeviceService | None:
         await self.get_data()
-        for t, service in self.services.items():
+        for service in self.services.values():
             a = await service.get_action_spec(action)
             if a is not None:
                 return service

@@ -1,11 +1,13 @@
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from html import escape as xml_escape
+from html import unescape
 import re
 from typing import Protocol, runtime_checkable
 
 import aiohttp
 from dotmap import DotMap
+from fastapi import HTTPException
 import xmltodict
 
 from settings import settings
@@ -52,8 +54,6 @@ def is_valid_device_uuid(uuid: str | None) -> bool:
 
 
 def require_valid_uuid(uuid: str | None) -> None:
-    from fastapi import HTTPException
-
     if not is_valid_device_uuid(uuid):
         raise HTTPException(
             status_code=400,
@@ -86,7 +86,6 @@ g = G()
 
 
 def unescape_xml(xml: bytes) -> str:
-    from html import unescape
     return unescape(xml.decode())
 
 

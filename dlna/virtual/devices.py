@@ -17,25 +17,27 @@ from datetime import UTC, datetime
 import json
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, NotRequired, TypedDict
+from typing import NotRequired, TypedDict
 import uuid
 
 import aiohttp
 from dotmap import DotMap
 
-from dlna.dlna_device import ActionFieldValue
+from dlna.device_events import announce_device_disconnected
+from dlna.dlna_device import ActionFieldValue, DlnaDevice
+from dlna.dlna_device import devices as physical_devices
+from dlna.virtual.volume import map_volume_to_device
+from plex import pin_login
+from plex.adapters import PlexDlnaAdapter, adapter_by_device, adapters, remove_adapter
+from plex.gdm import PlexGDM
 from settings import settings
 from settings.datastore import JsonValue
 from utils import convert_volume, extract_value
 
 logger = logging.getLogger(__name__)
 
-if TYPE_CHECKING:
-    from dlna.dlna_device import DlnaDevice
-    from plex.adapters import PlexDlnaAdapter
-    from plex.gdm import PlexGDM
-
 SOLO_STOP_SETTLE_SECONDS = 0.3
+
 
 class VolumeMetaDict(TypedDict):
     min: int
@@ -395,8 +397,6 @@ class VirtualDlnaDevice:
         self.services = metadata.get("services", [])
 
     async def _resolve_members(self) -> tuple[list["DlnaDevice"], list[str]]:
-        from dlna.dlna_device import devices as physical_devices
-
         resolved: list[DlnaDevice] = []
         member_order = {uuid: idx for idx, uuid in enumerate(self.member_uuids)}
 
@@ -409,8 +409,6 @@ class VirtualDlnaDevice:
         return resolved, missing
 
     async def _primary_device(self) -> "DlnaDevice | None":
-        from plex.adapters import adapter_by_device
-
         resolved, _ = await self._resolve_members()
         if not resolved:
             return None
@@ -489,8 +487,6 @@ class VirtualDlnaDevice:
         method_name: str,
         call: Callable[["DlnaDevice"], Awaitable[T]],
     ) -> T | None:
-        from plex.adapters import adapter_by_device
-
         resolved, _ = await self._resolve_members()
         if not resolved:
             raise RuntimeError("Virtual device has no available members online")
@@ -567,8 +563,6 @@ class VirtualDlnaDevice:
         data: SetAVTransportURIPayload | Mapping[str, ActionFieldValue] | str,
         client: aiohttp.ClientSession | None = None,
     ) -> DotMap | None:
-        from plex.adapters import adapter_by_device
-
         uri, metadata = self._uri_and_metadata_from_dict_or_legacy_bare_uri(data)
         if not uri:
             raise ValueError("SetAVTransportURI requires a non-empty CurrentURI")
@@ -657,8 +651,6 @@ class VirtualDlnaDevice:
         return await self._fan_out("Seek", lambda device: device.Seek(position, client=client))
 
     async def SetVolume(self, volume_value: int, client: aiohttp.ClientSession | None = None) -> bool:
-        from plex.adapters import adapter_by_device
-
         resolved, _ = await self._resolve_members()
         active_devices = self._filter_active_devices(resolved)
         if not active_devices:
@@ -682,8 +674,6 @@ class VirtualDlnaDevice:
         return True
 
     def _device_volume_for_group_volume(self, device: "DlnaDevice", volume_value: int) -> int:
-        from dlna.virtual.volume import map_volume_to_device
-
         heterogeneous_member_has_stored_capabilities = (
             self.is_heterogeneous and device.uuid in self.member_capabilities
         )
@@ -745,8 +735,6 @@ class VirtualDlnaDevice:
         return not self._is_actively_playing
 
     async def GetTransportInfo(self, client: aiohttp.ClientSession | None = None) -> DotMap:
-        from plex.adapters import adapter_by_device
-
         if self._must_hide_members_solo_playback_from_group_stats:
             return DotMap(CurrentTransportState="STOPPED")
 
@@ -793,8 +781,6 @@ class VirtualDlnaDevice:
         return info
 
     async def GetPositionInfo(self, client: aiohttp.ClientSession | None = None) -> DotMap:
-        from plex.adapters import adapter_by_device
-
         if self._must_hide_members_solo_playback_from_group_stats:
             return DotMap(RelTime="00:00:00", TrackDuration="00:00:00", TrackURI="")
 
@@ -862,8 +848,6 @@ class VirtualDlnaDevice:
         return current_norm
 
     async def _summarize_member_state(self, expected_uri: str | None) -> str | None:
-        from plex.adapters import adapter_by_device
-
         resolved, _ = await self._resolve_members()
         active_devices = self._filter_active_devices(resolved)
         if not active_devices:
@@ -914,8 +898,6 @@ class VirtualDlnaDevice:
         }
 
     async def member_details(self) -> list[MemberDetailDict]:
-        from plex.adapters import adapter_by_device
-
         resolved, _ = await self._resolve_members()
         resolved_map = {d.uuid: d for d in resolved}
         details: list[MemberDetailDict] = []
@@ -971,10 +953,8 @@ class VirtualDlnaDevice:
         return details
 
     def _unresolved_member_detail_always_offline(self, member_uuid: str) -> MemberDetailDict:
-        from settings import settings as settings_singleton
-
         snapshot = self._metadata.get("members_snapshot", {}).get(member_uuid, {})
-        stored_stats_may_still_say_playing = settings_singleton.get_device_stats(member_uuid)
+        stored_stats_may_still_say_playing = settings.get_device_stats(member_uuid)
         return {
             "uuid": member_uuid,
             "name": snapshot.get("name", member_uuid),
@@ -988,9 +968,6 @@ class VirtualDlnaDevice:
         }
 
     async def summary(self) -> VirtualDeviceSummaryDict:
-        from plex import pin_login
-        from plex.adapters import adapter_by_device
-
         resolved, missing = await self._resolve_members()
         details = await self.member_details()
 
@@ -1081,8 +1058,6 @@ class VirtualDlnaDevice:
 
     @staticmethod
     async def _plex_client_fallback_from_members(resolved: list["DlnaDevice"]) -> PlexClientInfoDict | None:
-        from plex.adapters import adapter_by_device
-
         for device in resolved:
             adapter = await adapter_by_device(device)
             if adapter.plex_lib and adapter.plex_lib.address:
@@ -1135,11 +1110,7 @@ _virtual_gdm_sessions: dict[str, "PlexGDM"] = {}
 
 
 async def _ensure_virtual_runtime(device: VirtualDlnaDevice) -> None:
-    from plex.adapters import adapter_by_device
-    from plex.adapters import adapters as adapter_registry
-    from plex.gdm import PlexGDM
-
-    adapter = adapter_registry.get(device.uuid)
+    adapter = adapters.get(device.uuid)
     adapter_created = False
     if adapter is None:
         adapter = await adapter_by_device(device)
@@ -1160,11 +1131,7 @@ async def _ensure_virtual_runtime(device: VirtualDlnaDevice) -> None:
 
 
 async def _stop_virtual_runtime(uuid_value: str, device: VirtualDlnaDevice | None = None) -> None:
-    from plex.adapters import adapters as adapter_registry
-    from plex.adapters import remove_adapter
-    from plex.subscribe import sub_man
-
-    adapter = adapter_registry.get(uuid_value)
+    adapter = adapters.get(uuid_value)
     if adapter is not None:
         try:
             adapter.state.state = "STOPPED"
@@ -1188,8 +1155,7 @@ async def _stop_virtual_runtime(uuid_value: str, device: VirtualDlnaDevice | Non
         device = _virtual_devices.get(uuid_value)
     if device is not None:
         try:
-            await sub_man.notify_device_disconnected(device)
-            await sub_man.notify_server_device(device, force=True)
+            await announce_device_disconnected(device)
         except Exception as e:
             logger.debug("Expected cleanup error during subscription notification: %s", e)
 
@@ -1257,8 +1223,6 @@ def capability_signature(device: "DlnaDevice") -> str:
 
 
 async def _resolve_physical_members(member_uuids: Iterable[str]) -> list["DlnaDevice"]:
-    from dlna.dlna_device import devices as physical_devices
-
     resolved: list[DlnaDevice] = []
     unique_requested_in_order = list(dict.fromkeys(member_uuids))
     by_uuid = {device.uuid: device for device in physical_devices}
@@ -1398,9 +1362,6 @@ async def delete_virtual_device(uuid_value: str) -> None:
 
 
 async def list_physical_device_snapshots() -> list[PhysicalDeviceSnapshotDict]:
-    from dlna.dlna_device import devices as physical_devices
-    from plex.adapters import adapter_by_device
-
     snapshots: list[PhysicalDeviceSnapshotDict] = []
     for device in physical_devices:
         await device.get_data()

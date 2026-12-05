@@ -1,0 +1,20 @@
+import logging
+
+from dlna.dlna_device import DlnaDevice, get_physical_device_by_uuid
+from dlna.virtual.devices import VirtualDlnaDevice, get_virtual_device_by_uuid
+
+logger = logging.getLogger(__name__)
+
+
+async def _virtual_device_or_none_if_unreachable(uuid: str) -> VirtualDlnaDevice | None:
+    try:
+        return await get_virtual_device_by_uuid(uuid)
+    except Exception:
+        return None
+
+
+async def get_device_by_uuid(uuid: str) -> DlnaDevice | VirtualDlnaDevice | None:
+    device = await get_physical_device_by_uuid(uuid) or await _virtual_device_or_none_if_unreachable(uuid)
+    if device is None:
+        logger.debug("device uuid not found: %s", uuid)
+    return device

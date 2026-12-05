@@ -34,10 +34,12 @@ from aiohttp import ClientConnectionError, ClientConnectorError
 from dotmap import DotMap
 
 if TYPE_CHECKING:
-    from dlna.virtual.devices import VirtualDlnaDevice
+    pass
 
+from dlna.device_events import announce_device_disconnected
 from dlna.discover import guess_local_ip
-from plex.adapters import remove_adapter
+from dlna.quirks import get_device_quirks
+from plex.adapters import adapters, remove_adapter
 from settings import settings
 from utils import (
     UPNP_AVT_SERVICE_TYPE,
@@ -361,7 +363,6 @@ class DlnaDeviceService:
     def effective_subscribe_timeout(self, timeout_sec: int | None = None) -> int:
         if timeout_sec is not None:
             return timeout_sec
-        from dlna.quirks import get_device_quirks
         quirks = get_device_quirks(self.device)
         return quirks.get("subscription_timeout") or settings.dlna_subscribe_timeout
 
@@ -728,8 +729,6 @@ class DlnaDevice:
                     break
             else:
                 return
-        from plex.adapters import adapters
-        from plex.subscribe import sub_man
         self.stop_subscribe()
         adapter = adapters.get(self.uuid)
         if adapter is not None and adapter.dlna is self:
@@ -739,7 +738,7 @@ class DlnaDevice:
             adapter.queue = None
             await remove_adapter(adapter)
         settings.mark_device_status(self.uuid, "offline")
-        await sub_man.notify_device_disconnected(self)
+        await announce_device_disconnected(self)
 
     def __str__(self) -> str:
         return self.name
@@ -759,16 +758,7 @@ async def get_device_data() -> None:
     await asyncio.gather(*[device.get_data() for device in device_list])
 
 
-async def _find_virtual_device_without_breaking_physical_lookup(uuid: str) -> "VirtualDlnaDevice | None":
-    try:
-        from dlna.virtual.devices import get_virtual_device_by_uuid
-
-        return await get_virtual_device_by_uuid(uuid)
-    except Exception:
-        return None
-
-
-async def get_device_by_uuid(uuid: str) -> "DlnaDevice | VirtualDlnaDevice | None":
+async def get_physical_device_by_uuid(uuid: str) -> "DlnaDevice | None":
     async with devices_lock:
         for device in devices:
             if device.uuid == uuid:
@@ -778,10 +768,4 @@ async def get_device_by_uuid(uuid: str) -> "DlnaDevice | VirtualDlnaDevice | Non
 
     if device is not None:
         await device.get_data()
-        return device
-
-    virtual_device = await _find_virtual_device_without_breaking_physical_lookup(uuid)
-    if virtual_device is not None:
-        return virtual_device
-    logger.debug("device uuid not found: %s", uuid)
-    return None
+    return device

@@ -39,7 +39,8 @@ from pydantic import BaseModel, Field
 import uvicorn
 
 from dlna.discover import DlnaDiscover
-from dlna.dlna_device import DlnaDevice, NotARendererError, devices, get_device_by_uuid, get_device_data
+from dlna.dlna_device import DlnaDevice, NotARendererError, devices, get_device_data
+from dlna.registry import get_device_by_uuid
 from dlna.virtual.devices import (
     CapabilityMismatchError,
     PhysicalDeviceSnapshotDict,
@@ -61,6 +62,7 @@ from plex.gdm import PlexGDM
 from plex.subscribe import TIMELINE_STOPPED, format_timeline_state, sub_man
 from settings import settings
 from settings.datastore import JsonObject
+from sonoplay.core.logging import apply_log_level
 from utils import g, plex_server_response_headers, require_valid_uuid, timeline_poll_headers, xml2dict
 from version import VERSION
 
@@ -349,8 +351,6 @@ def _apply_stored_audio_settings() -> None:
 
 
 async def on_startup() -> None:
-    from sonoplay.core.logging import apply_log_level
-
     apply_log_level(settings.log_level)
     logging.getLogger("uvicorn.access").addFilter(SuppressNoisyHTTPLogsFilter())
     _apply_stored_audio_settings()

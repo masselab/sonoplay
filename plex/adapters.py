@@ -37,6 +37,8 @@ import aiohttp
 from dotmap import DotMap
 from starlette.datastructures import QueryParams
 
+from dlna.device_events import announce_device_disconnected
+from dlna.quirks import get_device_quirks
 from plex.play_queue import PlayQueue
 from settings import settings
 from utils import XmlValue, convert_volume, extract_value, g, parse_timedelta, pms_header
@@ -818,7 +820,6 @@ class PlexDlnaAdapter:
         return True
 
     def _device_may_stop_between_set_uri_and_play(self) -> bool:
-        from dlna.quirks import get_device_quirks
         quirks = get_device_quirks(self.dlna)
         return quirks.get("ignore_premature_stopped", True)
 
@@ -1151,9 +1152,7 @@ class PlexDlnaAdapter:
             self.wait_state_change_events.pop()["event"].set()
 
     async def _notify_session_detached(self) -> None:
-        from plex.subscribe import sub_man
-
-        await sub_man.notify_device_disconnected(self.dlna)
+        await announce_device_disconnected(self.dlna)
 
     async def state_changed(self, changed_state: DotMap) -> None:
         removed_event = []

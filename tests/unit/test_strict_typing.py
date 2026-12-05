@@ -1,12 +1,3 @@
-"""AST and token-based enforcement of strict typing rules not covered by pyrefly or ruff.
-
-`Any` and `cast` usage are enforced natively by `pyrefly` (`explicit-any` / `implicit-any`)
-and `ruff` (`ANN401` / `TID251`). This test module enforces the remaining gaps across
-first-party code:
-- `# type: ignore` and `# pyrefly: ignore` suppression comments
-- `object` type annotations (except PEP 484 `other: object` on `__eq__` / `__ne__`)
-"""
-
 import ast
 import io
 from pathlib import Path

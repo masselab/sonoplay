@@ -69,3 +69,22 @@ def test_code_has_no_docstrings() -> None:
 def test_ruff_config_has_no_per_file_ignores() -> None:
     lint_config = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["tool"]["ruff"]["lint"]
     assert "per-file-ignores" not in lint_config
+
+
+
+def _assigned_names(node: ast.AST) -> list[str]:
+    if isinstance(node, ast.Assign):
+        return [target.id for target in node.targets if isinstance(target, ast.Name)]
+    if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+        return [node.target.id]
+    return []
+
+
+def test_modules_import_from_defining_modules_without_all_reexports() -> None:
+    violations = [
+        f"{path.relative_to(REPO_ROOT)}:{node.lineno}: __all__"
+        for path in _checked_files()
+        for node in ast.walk(ast.parse(path.read_text()))
+        if "__all__" in _assigned_names(node)
+    ]
+    assert not violations, "\n".join(violations)

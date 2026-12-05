@@ -32,16 +32,12 @@ from pydantic_settings import BaseSettings
 from settings.datastore import (
     SONOS_MAX_SAMPLE_RATE_HZ,
     TRANSCODE_THRESHOLD_KBPS_ABOVE_CD_QUALITY,
-    AudioSettingsDict,
     DataStoreMap,
-    DeviceQuirksDict,
-    DeviceRecordDict,
     DeviceStatsDict,
     JSONDataStore,
     JsonObject,
     JsonPrimitive,
     JsonValue,
-    OnboardingStateDict,
     data_file_lock,
 )
 
@@ -251,21 +247,3 @@ class Settings(BaseSettings):
 settings = Settings()
 datastore = JSONDataStore(settings)
 object.__setattr__(settings, "datastore", datastore)
-
-__all__ = [
-    "AudioSettingsDict",
-    "DEFAULT_STATS",
-    "DataStoreMap",
-    "DeviceQuirksDict",
-    "DeviceRecordDict",
-    "DeviceStatsDict",
-    "JSONDataStore",
-    "JsonObject",
-    "JsonPrimitive",
-    "JsonValue",
-    "OnboardingStateDict",
-    "Settings",
-    "atomic_write_json",
-    "datastore",
-    "settings",
-]

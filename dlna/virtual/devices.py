@@ -22,12 +22,12 @@ from typing import TYPE_CHECKING, NotRequired, TypedDict
 import aiohttp
 from dotmap import DotMap
 
-logger = logging.getLogger(__name__)
-
 from dlna.dlna_device import ActionFieldValue
 from settings import settings
 from settings.datastore import JsonValue
 from utils import convert_volume, extract_value
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:  # pragma: no cover - type checking only
     from dlna.dlna_device import DlnaDevice
@@ -317,7 +317,11 @@ class VirtualDeviceDefinition:
     @classmethod
     def from_dict(cls, payload: Mapping[str, JsonValue] | VirtualDeviceDefDict) -> "VirtualDeviceDefinition":
         raw_members = payload.get("member_uuids", [])
-        member_uuids = [str(m) for m in raw_members] if isinstance(raw_members, Iterable) and not isinstance(raw_members, (str, bytes)) else []
+        member_uuids = (
+            [str(m) for m in raw_members]
+            if isinstance(raw_members, Iterable) and not isinstance(raw_members, (str, bytes))
+            else []
+        )
         return cls(
             uuid=str(payload["uuid"]),
             name=str(payload["name"]),
@@ -791,7 +795,9 @@ class VirtualDlnaDevice:
 
         if not state_val:
             if expected_uri:
-                state_val = "PLAYING" if getattr(adapter, "_active_operation_state_confirmed", False) else "TRANSITIONING"
+                state_val = (
+                    "PLAYING" if getattr(adapter, "_active_operation_state_confirmed", False) else "TRANSITIONING"
+                )
             else:
                 state_val = "STOPPED"
 
@@ -801,7 +807,9 @@ class VirtualDlnaDevice:
             state_val = "PLAYING" if getattr(adapter, "_active_operation_state_confirmed", False) else "TRANSITIONING"
 
         if getattr(adapter, "_active_operation_target_paused", False):
-            state_val = "PAUSED_PLAYBACK" if getattr(adapter, "_active_operation_state_confirmed", False) else "TRANSITIONING"
+            state_val = (
+                "PAUSED_PLAYBACK" if getattr(adapter, "_active_operation_state_confirmed", False) else "TRANSITIONING"
+            )
 
         if info is None:
             info = DotMap()
@@ -1288,7 +1296,9 @@ async def _resolve_physical_members(member_uuids: Iterable[str]) -> list["DlnaDe
     return resolved
 
 
-async def _build_definition(name: str, member_devices: list["DlnaDevice"], existing_uuid: str | None = None) -> VirtualDeviceDefinition:
+async def _build_definition(
+    name: str, member_devices: list["DlnaDevice"], existing_uuid: str | None = None
+) -> VirtualDeviceDefinition:
     if not member_devices:
         raise VirtualDeviceError("Virtual device must include at least one member")
 
@@ -1362,7 +1372,9 @@ async def create_virtual_device(name: str, member_uuids: list[str]) -> VirtualDe
     return await device.summary()
 
 
-async def update_virtual_device(uuid_value: str, *, name: str | None = None, member_uuids: list[str] | None = None) -> VirtualDeviceSummaryDict:
+async def update_virtual_device(
+    uuid_value: str, *, name: str | None = None, member_uuids: list[str] | None = None
+) -> VirtualDeviceSummaryDict:
     async with _registry_lock:
         device = _virtual_devices.get(uuid_value)
         if device is None:

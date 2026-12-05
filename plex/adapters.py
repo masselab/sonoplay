@@ -32,8 +32,6 @@ import time
 from typing import Optional, Protocol, TYPE_CHECKING, TypedDict
 import weakref
 
-logger = logging.getLogger(__name__)
-
 import aiohttp
 from dotmap import DotMap
 from starlette.datastructures import QueryParams
@@ -41,6 +39,8 @@ from starlette.datastructures import QueryParams
 from plex.play_queue import PlayQueue
 from settings import settings
 from utils import XmlValue, convert_volume, extract_value, g, parse_timedelta, pms_header
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from dlna.dlna_device import DlnaDevice
@@ -221,7 +221,12 @@ class PlexLib:
         device_name = getattr(self.device, "name", None) or getattr(settings, "client_device_name", None) or product
         if device_name:
             headers.setdefault("X-Plex-Device-Name", device_name)
-        descriptor = getattr(settings, "client_model", None) or getattr(self.device, "model", None) or getattr(self.device, "name", None) or product
+        descriptor = (
+            getattr(settings, "client_model", None)
+            or getattr(self.device, "model", None)
+            or getattr(self.device, "name", None)
+            or product
+        )
         device_header = getattr(settings, "client_device", None) or descriptor
         if device_header:
             headers.setdefault("X-Plex-Device", device_header)
@@ -483,7 +488,12 @@ class DlnaState:
             checks.append(self.dlna.GetPositionInfo(client=client))
             results.append(position_info)
         operation_id = self.adapter._active_operation_id
-        if check_count % state_check_count == 0 or operation_id or self.state == "TRANSITIONING" or self.check_all_next_loop:
+        if (
+            check_count % state_check_count == 0
+            or operation_id
+            or self.state == "TRANSITIONING"
+            or self.check_all_next_loop
+        ):
             checks.append(self.dlna.GetTransportInfo(client=client))
             results.append(state)
         if check_count % volume_check_count == 0 or self.check_all_next_loop:
@@ -595,7 +605,11 @@ class DlnaState:
         elapsed: int | str = ""
         if position:
             elapsed = int(parse_timedelta(position).total_seconds() * 1000)
-        if (state == "" or self.state == state) and (uri == "" or self.current_uri == uri) and (elapsed == "" or self.elapsed == elapsed):
+        if (
+            (state == "" or self.state == state)
+            and (uri == "" or self.current_uri == uri)
+            and (elapsed == "" or self.elapsed == elapsed)
+        ):
             return
         loop_obj = self.running_loop
         loop_alive = self.looping_thread is not None and self.looping_thread.is_alive()
@@ -628,7 +642,9 @@ class DlnaState:
             self.change_session_lock = asyncio.Lock()
         async with self.change_session_lock:
             if __debug__:
-                logger.debug("%s real update state from sub in lock %s %s %s", self.dlna.name, next_state, next_uri, next_elapsed)
+                logger.debug(
+                    "%s real update state from sub in lock %s %s %s", self.dlna.name, next_state, next_uri, next_elapsed
+                )
             self.begin_change_session()
             self.state = next_state
             self.current_uri = next_uri
@@ -649,7 +665,9 @@ class DlnaState:
         if self.state == next_state and self.current_uri == next_uri and self.elapsed == next_elapsed:
             return
         if __debug__:
-            logger.debug("%s applying state update without loop %s %s %s", self.dlna.name, next_state, next_uri, next_elapsed)
+            logger.debug(
+                "%s applying state update without loop %s %s %s", self.dlna.name, next_state, next_uri, next_elapsed
+            )
         self.begin_change_session()
         self.state = next_state
         self.current_uri = next_uri
@@ -837,8 +855,13 @@ class PlexDlnaAdapter:
         if elapsed > 5000 and duration > 0 and (duration - elapsed) > 5000:
             return False
 
-        logger.info("%s detected false STOP %.2fs after transport operation (elapsed=%dms, duration=%dms), triggering recovery",
-                    self.dlna.name, time_since_finish, elapsed, duration)
+        logger.info(
+            "%s detected false STOP %.2fs after transport operation (elapsed=%dms, duration=%dms), triggering recovery",
+            self.dlna.name,
+            time_since_finish,
+            elapsed,
+            duration,
+        )
 
         # Clear the finish time to prevent infinite retry loops
         self._last_operation_finish_time = None
@@ -906,12 +929,22 @@ class PlexDlnaAdapter:
             else:
                 await self.next()
 
-        if self.state.current_uri is not None and not changed.state and not changed.current_uri and self.current_track_info:
-            if (changed.elapsed == 0 < changed.old.elapsed <= self.current_track_info.duration
-                and self.current_track_info.duration - changed.old.elapsed <= 2000) \
-                    or (
-                    changed.elapsed and changed.elapsed > changed.old.elapsed and
-                    self.current_track_info.duration // 1000 * 1000 <= changed.elapsed <= self.current_track_info.duration):
+        if (
+            self.state.current_uri is not None
+            and not changed.state
+            and not changed.current_uri
+            and self.current_track_info
+        ):
+            if (
+                changed.elapsed == 0 < changed.old.elapsed <= self.current_track_info.duration
+                and self.current_track_info.duration - changed.old.elapsed <= 2000
+            ) or (
+                changed.elapsed
+                and changed.elapsed > changed.old.elapsed
+                and self.current_track_info.duration // 1000 * 1000
+                <= changed.elapsed
+                <= self.current_track_info.duration
+            ):
                 logger.info("auto next stopped %s, elapsed: %s -> %s, %s",
                             self.state.state, changed.old.elapsed, changed.elapsed, self.current_track_info.duration)
                 # Set no_notice and auto_next flag IMMEDIATELY (before scheduling)
@@ -965,7 +998,10 @@ class PlexDlnaAdapter:
                               not (0 <= changed_state.elapsed - changed_state.old.elapsed <= 1000)):
             logger.debug("%s state change notified %s", self.dlna.name, changed_state.toDict())
 
-        reported_uri, reported_state = polled_transport or (changed_state.get('current_uri'), changed_state.get('state'))
+        reported_uri, reported_state = polled_transport or (
+            changed_state.get("current_uri"),
+            changed_state.get("state"),
+        )
         playing_other_uri = (
             self._active_operation_id and reported_state in ("PLAYING", "PAUSED_PLAYBACK")
             and reported_uri and reported_uri != self._active_target_uri
@@ -997,7 +1033,10 @@ class PlexDlnaAdapter:
                     logger.debug("%s transport operation %d uri confirmed", self.dlna.name, self._active_operation_id)
                     self._transport_state_override = None
             elif 'current_uri' in changed_state:
-                if changed_state.current_uri is None and changed_state.old.get('current_uri') == self._active_target_uri:
+                if (
+                    changed_state.current_uri is None
+                    and changed_state.old.get("current_uri") == self._active_target_uri
+                ):
                     logger.debug("%s ignoring transient URI clear during active transport operation", self.dlna.name)
                     self.state.update(uri=self._active_target_uri)
                     return
@@ -1007,9 +1046,16 @@ class PlexDlnaAdapter:
                             # Device previously confirmed our target URI, then reverted —
                             # genuine rejection.  Check if the original track was already
                             # un-playable (high-bitrate) to decide whether to skip.
-                            if self.queue is not None and hasattr(self, 'current_track_info') and self.current_track_info:
+                            if (
+                                self.queue is not None
+                                and hasattr(self, "current_track_info")
+                                and self.current_track_info
+                            ):
                                 if not self.queue.is_track_playable(self.current_track_info):
-                                    logger.warning("%s device rejected track even after transcode attempt, skipping to next", self.dlna.name)
+                                    logger.warning(
+                                        "%s device rejected track even after transcode attempt, skipping to next",
+                                        self.dlna.name,
+                                    )
                                     self._active_operation_id = 0
                                     self._active_operation_event = None
                                     self._transport_state_override = None
@@ -1019,12 +1065,24 @@ class PlexDlnaAdapter:
                             # URI was never confirmed by the device — this "reversion"
                             # is a phantom from our internal state update racing with
                             # the polling cycle.  Restore the target and keep waiting.
-                            logger.debug("%s ignoring phantom URI reversion (device never confirmed target)", self.dlna.name)
-                        logger.debug("%s reverting URI %s -> restoring target %s", self.dlna.name, changed_state.current_uri, self._active_target_uri)
+                            logger.debug(
+                                "%s ignoring phantom URI reversion (device never confirmed target)", self.dlna.name
+                            )
+                        logger.debug(
+                            "%s reverting URI %s -> restoring target %s",
+                            self.dlna.name,
+                            changed_state.current_uri,
+                            self._active_target_uri,
+                        )
                         self.state.update(uri=self._active_target_uri)
                         return
                     if __debug__:
-                        logger.debug("%s received uri %s while targeting %s", self.dlna.name, changed_state.current_uri, self._active_target_uri)
+                        logger.debug(
+                            "%s received uri %s while targeting %s",
+                            self.dlna.name,
+                            changed_state.current_uri,
+                            self._active_target_uri,
+                        )
             if not playing_other_uri and reported_state in ("PLAYING", "PAUSED_PLAYBACK"):
                 self._active_operation_state_ready = True
                 if self._active_operation_uri_confirmed and not self._active_operation_state_confirmed:
@@ -1190,7 +1248,9 @@ class PlexDlnaAdapter:
             try:
                 controller.suspend_member(self, reason="solo playback request")
                 controller_adapter = await adapter_by_device(controller)
-                logger.info("%s releasing from virtual controller %s before solo playback", self.dlna.name, controller.name)
+                logger.info(
+                    "%s releasing from virtual controller %s before solo playback", self.dlna.name, controller.name
+                )
                 await controller_adapter.stop(force=True)
             except Exception as exc:
                 logger.warning("%s failed to stop virtual controller %s: %s", self.dlna.name, controller.name, exc)
@@ -1231,14 +1291,18 @@ class PlexDlnaAdapter:
                     if attempt > 1:
                         logger.debug("%s retrying transport load attempt %d for %s", self.dlna.name, attempt, url)
                         self._reset_active_operation_tracking()
-                    await self._issue_transport_commands(url, metadata, offset=offset if attempt == 1 else 0, paused=paused)
+                    await self._issue_transport_commands(
+                        url, metadata, offset=offset if attempt == 1 else 0, paused=paused
+                    )
                     settled = await self._await_transport_settle(operation_id)
                     if self._transport_cancel_requested:
                         logger.info("%s transport operation %d cancelled by stop", self.dlna.name, operation_id)
                         break
                     if settled or attempt >= self._transport_max_attempts:
                         if not settled:
-                            logger.warning("%s transport load timed out after %d attempts for %s", self.dlna.name, attempt, url)
+                            logger.warning(
+                                "%s transport load timed out after %d attempts for %s", self.dlna.name, attempt, url
+                            )
                         break
             finally:
                 self._finish_transport_operation(operation_id)
@@ -1384,12 +1448,16 @@ class PlexDlnaAdapter:
                      self.dlna.name, current_offset, last_offset, start_offset, total_count, direction)
 
         if current_offset < 0:
-            logger.debug("%s next guard stop: offset<0 current=%s start=%s", self.dlna.name, current_offset, start_offset)
+            logger.debug(
+                "%s next guard stop: offset<0 current=%s start=%s", self.dlna.name, current_offset, start_offset
+            )
             self._auto_next_in_flight = False
             await self.stop()
             return
         if not math.isinf(total_count) and current_offset >= total_count:
-            logger.debug("%s next guard stop: offset>=total current=%s total=%s", self.dlna.name, current_offset, total_count)
+            logger.debug(
+                "%s next guard stop: offset>=total current=%s total=%s", self.dlna.name, current_offset, total_count
+            )
             self._auto_next_in_flight = False
             await self.stop()
             return

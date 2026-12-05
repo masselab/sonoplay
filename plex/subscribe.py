@@ -6,13 +6,13 @@ import time
 
 import aiohttp
 
-logger = logging.getLogger(__name__)
-
 from dlna.dlna_device import DlnaDevice, devices, get_device_by_uuid
 from dlna.virtual.devices import VirtualDlnaDevice, list_virtual_devices
 from plex.adapters import AdapterStateDict, adapter_by_device, adapters
 from settings import settings
 from utils import g, pms_header, subscriber_send_headers
+
+logger = logging.getLogger(__name__)
 
 TIMELINE_STOPPED = '<MediaContainer commandID="{command_id}">' \
                    '<Timeline type="music" state="stopped"/>' \
@@ -161,22 +161,17 @@ class SubscribeManager:
         if s is not None:
             s.update_connection(host=host, port=port, protocol=protocol, command_id=command_id)
             return
-        l = self.subscribers.get(target_uuid, [])
-        l.append(Subscriber(client_uuid, host, port, self, protocol, command_id))
-        self.subscribers[target_uuid] = l
+        subs = self.subscribers.setdefault(target_uuid, [])
+        subs.append(Subscriber(client_uuid, host, port, self, protocol, command_id))
 
     async def remove_subscriber(self, uuid: str, target_uuid: str | None = None) -> None:
         logger.info("remove sub %s from %s", uuid, target_uuid)
         for tu in [target_uuid] if target_uuid is not None else list(self.subscribers.keys()):
-            l = self.subscribers.get(tu, [])
-            remove = None
-            for s in l:
-                if s.uuid == uuid:
-                    remove = s
-                    break
-            if remove is not None and remove in l:
-                l.remove(remove)
-            if len(l) == 0:
+            subs = self.subscribers.get(tu, [])
+            remove = next((s for s in subs if s.uuid == uuid), None)
+            if remove is not None:
+                subs.remove(remove)
+            if not subs:
                 self._stop_idle_dlna_subscription(tu, device=await get_device_by_uuid(tu))
 
     def stop(self) -> None:
@@ -279,8 +274,8 @@ class SubscribeManager:
             try:
                 target_devices = []
                 none_uuids = []
-                for u, l in self.subscribers.items():
-                    if len(l) > 0:
+                for u, subs in self.subscribers.items():
+                    if subs:
                         d = await get_device_by_uuid(u)
                         if d is not None:
                             target_devices.append(d)

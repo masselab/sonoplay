@@ -30,7 +30,9 @@ def test_track_switch_settles_when_renderer_continues_playing():
             adapter.state.state = "TRANSITIONING"
 
             renderer.GetTransportInfo.return_value = DotMap(CurrentTransportState="PLAYING")
-            renderer.GetPositionInfo.return_value = DotMap(TrackURI=old_uri, RelTime="00:00:01", TrackDuration="00:03:00")
+            renderer.GetPositionInfo.return_value = DotMap(
+                TrackURI=old_uri, RelTime="00:00:01", TrackDuration="00:03:00"
+            )
             await adapter.state.check(None, check_count=10)
             assert not adapter._active_operation_state_ready
 

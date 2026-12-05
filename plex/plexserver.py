@@ -814,7 +814,12 @@ async def link_device(
         else:
             # Get the PIN to return it to the user
             pin, _ = await pin_login.get_pin(device)
-            return {"status": "not_linked", "pin": pin, "pin_id": pin_id, "message": "Device not yet authenticated at plex.tv/link"}
+            return {
+                "status": "not_linked",
+                "pin": pin,
+                "pin_id": pin_id,
+                "message": "Device not yet authenticated at plex.tv/link",
+            }
     if name and name != device.name:
         device.name = name
         settings.save_dlna_name_alias(uuid, name)
@@ -1095,7 +1100,9 @@ async def subscribe(
         raise HTTPException(404, f"device not found {target_uuid}")
     if request.client is None:
         raise HTTPException(400, "missing client address")
-    await sub_man.add_subscriber(target_uuid, client_uuid, request.client.host, port, protocol=protocol, command_id=commandID)
+    await sub_man.add_subscriber(
+        target_uuid, client_uuid, request.client.host, port, protocol=protocol, command_id=commandID
+    )
     return await build_response(XML_OK, target_uuid=target_uuid)
 
 

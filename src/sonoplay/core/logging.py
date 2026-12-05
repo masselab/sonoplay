@@ -1,5 +1,3 @@
-"""Centralized logging configuration for SonoPlay."""
-
 import logging
 import re
 import sys
@@ -27,15 +25,20 @@ class _RedactingFormatter(logging.Formatter):
         return _TOKEN_IN_MAPPING.sub(r"\g<1>\g<2>[redacted]\g<2>", message)
 
 
-def apply_log_level(level: str) -> None:
-    # Uvicorn configures its own handlers before application startup. Preserve
-    # their output formats while redacting credentials in messages and traces.
-    root = logging.getLogger()
-    for logger in (root, logging.getLogger("uvicorn"), logging.getLogger("uvicorn.access")):
+_UVICORN_LOGGERS_CONFIGURED_BEFORE_APP_STARTUP = ("uvicorn", "uvicorn.access")
+
+
+def _redact_tokens_in_existing_handlers_keeping_their_format(root: logging.Logger) -> None:
+    uvicorn_loggers = [logging.getLogger(name) for name in _UVICORN_LOGGERS_CONFIGURED_BEFORE_APP_STARTUP]
+    for logger in (root, *uvicorn_loggers):
         for handler in logger.handlers:
             if not isinstance(handler.formatter, _RedactingFormatter):
                 handler.setFormatter(_RedactingFormatter(handler.formatter))
 
+
+def apply_log_level(level: str) -> None:
+    root = logging.getLogger()
+    _redact_tokens_in_existing_handlers_keeping_their_format(root)
     configured_level = _LEVELS.get(level.strip().upper())
     root.setLevel(logging.INFO if configured_level is None else configured_level)
     if configured_level is None:
@@ -43,7 +46,6 @@ def apply_log_level(level: str) -> None:
 
 
 def configure_logging(level: str = "INFO") -> None:
-    """Configure the root logger with SonoPlay's default format."""
     logging.basicConfig(
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
@@ -52,7 +54,6 @@ def configure_logging(level: str = "INFO") -> None:
     )
     apply_log_level(level)
 
-    # Reduce noise from chatty libraries.
     logging.getLogger("aiohttp").setLevel(logging.WARNING)
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
     logging.getLogger("asyncio").setLevel(logging.WARNING)

@@ -1,9 +1,3 @@
-"""Sonoplay core configuration and settings.
-
-This module provides the Settings class for application configuration,
-and the atomic_write_json utility for safe JSON file writes.
-"""
-
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 import json
@@ -15,6 +9,8 @@ from pydantic import PrivateAttr
 from pydantic_settings import BaseSettings
 
 from settings.datastore import (
+    SONOS_MAX_SAMPLE_RATE_HZ,
+    TRANSCODE_THRESHOLD_KBPS_ABOVE_CD_QUALITY,
     DataStoreMap,
     DeviceStatsDict,
     JsonObject,
@@ -25,30 +21,21 @@ logger = logging.getLogger(__name__)
 
 
 def atomic_write_json[V: JsonValue](path: Path, data: Mapping[str, V]) -> None:
-    """Write JSON data atomically using temp file + rename.
-
-    This prevents data corruption if the process is killed or crashes
-    during a write operation.
-    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-
-    # Write to temp file in same directory (for atomic rename)
-    temp_path = path.with_suffix(path.suffix + ".tmp")
+    sibling_temp_path = path.with_suffix(path.suffix + ".tmp")
 
     try:
-        with open(temp_path, mode="w") as f:
+        with open(sibling_temp_path, mode="w") as f:
             json.dump(data, f, indent=4)
             f.flush()
-            os.fsync(f.fileno())  # Ensure data is on disk
+            os.fsync(f.fileno())
 
-        # Atomic rename (works on POSIX, overwrites target if exists)
-        os.replace(temp_path, path)
+        os.replace(sibling_temp_path, path)
     except Exception:
-        # Clean up temp file on failure
-        if temp_path.exists():
+        if sibling_temp_path.exists():
             try:
-                temp_path.unlink()
+                sibling_temp_path.unlink()
             except Exception as e:
                 logger.debug("Expected cleanup error removing temp file: %s", e)
         raise
@@ -63,8 +50,6 @@ DEFAULT_STATS: DeviceStatsDict = {
 
 
 class Settings(BaseSettings):
-    """Application configuration loaded from environment variables."""
-
     _data_cache: DataStoreMap | None = PrivateAttr(default=None)
 
     http_port: int = 32488
@@ -83,23 +68,18 @@ class Settings(BaseSettings):
     config_path: str = "config"
     data_file_name: str = "data.json"
     enable_onboarding_wizard: bool = True
-    # Audio transcoding thresholds - exceeding these triggers Plex transcode
-    # Sonos speakers typically support up to ~320kbps for network streams
-    # and max 48kHz sample rate. CD quality is 1411 kbps at 44.1kHz.
-    audio_transcode_threshold_kbps: int | None = 1500  # Safe default for most DLNA
-    audio_transcode_max_sample_rate_hz: int | None = 48000  # Max for Sonos/most DLNA
+    audio_transcode_threshold_kbps: int | None = TRANSCODE_THRESHOLD_KBPS_ABOVE_CD_QUALITY
+    audio_transcode_max_sample_rate_hz: int | None = SONOS_MAX_SAMPLE_RATE_HZ
 
-    # HTTP timeout settings (in seconds)
-    http_timeout_default: float = 10.0  # Default timeout for all requests
-    http_timeout_connect: float = 5.0   # Connection timeout
-    http_timeout_plex_tv: float = 10.0  # Timeout for plex.tv API requests
-    http_timeout_dlna: float = 5.0      # Timeout for local DLNA device requests
+    http_timeout_default: float = 10.0
+    http_timeout_connect: float = 5.0
+    http_timeout_plex_tv: float = 10.0
+    http_timeout_dlna: float = 5.0
 
-    # Subscription and polling settings
-    subscriber_ttl_seconds: int = 300   # How long before idle subscribers are cleaned up
-    dlna_subscribe_timeout: int = 120   # DLNA event subscription timeout
-    adapter_idle_interval: int = 60     # Seconds between state checks when idle
-    pin_cache_max_size: int = 100       # Maximum cached Plex PIN login entries
+    subscriber_ttl_seconds: int = 300
+    dlna_subscribe_timeout: int = 120
+    adapter_idle_interval: int = 60
+    pin_cache_max_size: int = 100
 
     def dlna_name_alias(self, uuid: str, name: str, ip: str) -> str:
         data = self.load_data()
@@ -220,5 +200,4 @@ class Settings(BaseSettings):
         self.update_device_stats(uuid, status=status, last_seen=datetime.now(UTC))
 
 
-# Global settings singleton
 settings = Settings()

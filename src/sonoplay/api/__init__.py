@@ -1,5 +1,3 @@
-"""FastAPI application and route handlers."""
-
 from .models import (
     AudioSettingsUpdate,
     OnboardingStateUpdate,

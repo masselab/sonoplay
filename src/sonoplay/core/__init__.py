@@ -1,5 +1,3 @@
-"""Core infrastructure for Sonoplay."""
-
 from .config import DEFAULT_STATS, Settings, atomic_write_json, settings
 from .http import HttpClient, http_client
 from .logging import configure_logging

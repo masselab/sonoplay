@@ -27,59 +27,31 @@ class PlexDeviceLike(Protocol):
 
 UPNP_AVT_SERVICE_TYPE = "urn:schemas-upnp-org:service:AVTransport:1"
 UPNP_RC_SERVICE_TYPE = "urn:schemas-upnp-org:service:RenderingControl:1"
+SOAP_FAULT_UPNP_ERROR_NAMESPACE = "urn:schemas-upnp-org:control-1-0"
 
-# Device identifier validation patterns
-# Accepts multiple formats used by DLNA/UPnP devices:
-# 1. Standard UUID: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
-# 2. Virtual devices: virtual-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
-# 3. Sonos RINCON: RINCON_XXXXXXXXXXXX (hex digits, typically 17 chars)
-# 4. Generic alphanumeric device IDs (other vendors)
+_UUID = r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+_STANDARD_OR_VIRTUAL_DEVICE_UUID = rf'(?:virtual-)?{_UUID}'
+_SONOS_RINCON_ID = r'RINCON_[0-9A-F]{12,17}'
+_UUID_PREFIXED_DEVICE_ID = rf'uuid:{_UUID}'
+_OTHER_VENDOR_ALPHANUMERIC_DEVICE_ID = r'[A-Za-z0-9_-]{8,64}'
 DEVICE_ID_PATTERN = re.compile(
-    r'^(?:'
-    r'(?:virtual-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'  # Standard/virtual UUID
-    r'|RINCON_[0-9A-F]{12,17}'  # Sonos RINCON format
-    r'|uuid:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'  # uuid: prefixed
-    r'|[A-Za-z0-9_-]{8,64}'  # Generic alphanumeric (other DLNA devices)
-    r')$',
+    rf'^(?:{_STANDARD_OR_VIRTUAL_DEVICE_UUID}'
+    rf'|{_SONOS_RINCON_ID}'
+    rf'|{_UUID_PREFIXED_DEVICE_ID}'
+    rf'|{_OTHER_VENDOR_ALPHANUMERIC_DEVICE_ID})$',
     re.IGNORECASE
 )
 
-# Backward compatibility alias
 UUID_PATTERN = DEVICE_ID_PATTERN
 
 
 def is_valid_device_uuid(uuid: str | None) -> bool:
-    """Validate a device identifier format.
-
-    Accepts:
-    - Standard UUID format: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
-    - Virtual device format: virtual-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
-    - Sonos RINCON format: RINCON_XXXXXXXXXXXX
-    - Other DLNA device identifiers (alphanumeric, 8-64 chars)
-
-    Args:
-        uuid: The device identifier string to validate
-
-    Returns:
-        True if valid device identifier format, False otherwise
-    """
     if uuid is None:
         return False
     return bool(DEVICE_ID_PATTERN.match(uuid))
 
 
 def require_valid_uuid(uuid: str | None) -> None:
-    """Validate UUID format and raise HTTPException if invalid.
-
-    Use this at the start of endpoints that accept UUID parameters
-    to ensure consistent 400 Bad Request responses for invalid UUIDs.
-
-    Args:
-        uuid: The UUID string to validate
-
-    Raises:
-        HTTPException: 400 status code if UUID format is invalid
-    """
     from fastapi import HTTPException
 
     if not is_valid_device_uuid(uuid):
@@ -118,16 +90,21 @@ def unescape_xml(xml: bytes) -> str:
     return unescape(xml.decode())
 
 
-# Match CDATA and comments first so their literal ampersands stay intact.
+_CDATA_OR_XML_COMMENT_KEPT_VERBATIM = r'(<!\[CDATA\[.*?\]\]>|<!--.*?-->)'
+_AMPERSAND_NOT_STARTING_AN_ENTITY = r'&(?!(?:amp|lt|gt|quot|apos|#[0-9]+|#x[0-9a-fA-F]+);)'
 _BARE_AMPERSAND_RE = re.compile(
-    r'(<!\[CDATA\[.*?\]\]>|<!--.*?-->)|&(?!(?:amp|lt|gt|quot|apos|#[0-9]+|#x[0-9a-fA-F]+);)',
+    f'{_CDATA_OR_XML_COMMENT_KEPT_VERBATIM}|{_AMPERSAND_NOT_STARTING_AN_ENTITY}',
     flags=re.DOTALL,
 )
 
 
+def _keep_verbatim_section_or_escape_ampersand(match: re.Match[str]) -> str:
+    verbatim_section = match.group(1)
+    return verbatim_section or '&amp;'
+
+
 def escape_bare_ampersands(xml: str) -> str:
-    """Escape raw ampersands in markup and text sent by some renderers."""
-    return _BARE_AMPERSAND_RE.sub(lambda match: match.group(1) or '&amp;', xml)
+    return _BARE_AMPERSAND_RE.sub(_keep_verbatim_section_or_escape_ampersand, xml)
 
 
 def xml2dict(xml: str | bytes) -> DotMap:
@@ -141,18 +118,11 @@ def xml2dict(xml: str | bytes) -> DotMap:
                                  "http://schemas.xmlsoap.org/soap/envelope/": None,
                                  "urn:schemas-upnp-org:event-1-0": None,
                                  "urn:schemas-upnp-org:metadata-1-0/AVT/": None,
-                                 # SOAP Fault detail namespace for UPnPError (errorCode/
-                                 # errorDescription). Without this, xmltodict prefixes those
-                                 # keys with the full namespace URI, so callers looking up
-                                 # fault.detail.UPnPError never find it and the real error
-                                 # code/description silently disappear.
-                                 "urn:schemas-upnp-org:control-1-0": None,
+                                 SOAP_FAULT_UPNP_ERROR_NAMESPACE: None,
                              })
     return DotMap(parsed)
 
 
-# Maps Plex Media/Part "container" values to DLNA-friendly MIME types for the
-# <res protocolInfo="..."> element in DIDL-Lite metadata.
 CONTAINER_MIME_TYPES = {
     "mp3": "audio/mpeg",
     "flac": "audio/flac",
@@ -173,23 +143,17 @@ CONTAINER_MIME_TYPES = {
     "dff": "audio/dsd",
 }
 
-DEFAULT_AUDIO_MIME_TYPE = "audio/mpeg"
+TRANSCODED_STREAM_MIME_TYPE = "audio/mpeg"
+DEFAULT_AUDIO_MIME_TYPE = TRANSCODED_STREAM_MIME_TYPE
 
 
 def mime_type_for_container(container: str | None) -> str:
-    """Map a Plex Media/Part container string to a DLNA-friendly MIME type.
-
-    Falls back to audio/mpeg (the same type used by SonoPlay's transcode
-    path) for unknown or missing containers, since that's the type most
-    DLNA renderers are guaranteed to accept.
-    """
     if not container:
         return DEFAULT_AUDIO_MIME_TYPE
     return CONTAINER_MIME_TYPES.get(container.strip().lower(), DEFAULT_AUDIO_MIME_TYPE)
 
 
-def _format_didl_duration(duration_ms: int | str | None) -> str | None:
-    """Format milliseconds as a UPnP res duration string (H+:MM:SS.mmm)."""
+def _format_upnp_res_duration_h_mm_ss_mmm(duration_ms: int | str | None) -> str | None:
     if not duration_ms:
         return None
     try:
@@ -214,12 +178,11 @@ def build_didl_lite_metadata(
     album_art_uri: str | None = None,
     duration_ms: int | str | None = None,
 ) -> str:
-    """Build a minimal DIDL-Lite document for use as CurrentURIMetaData."""
     def esc(value: str | int | None) -> str:
         return xml_escape(str(value)) if value else ""
 
     duration_attr = ""
-    duration = _format_didl_duration(duration_ms)
+    duration = _format_upnp_res_duration_h_mm_ss_mmm(duration_ms)
     if duration:
         duration_attr = f' duration="{esc(duration)}"'
 
@@ -247,7 +210,6 @@ def build_didl_lite_metadata(
 
 
 def _base_plex_headers(device: PlexDeviceLike) -> dict[str, str]:
-    """Build common Plex protocol headers shared by all header functions."""
     product = settings.product or device.model or "SonoPlay"
     device_model = settings.client_model or device.model or product
     device_header = settings.client_device or device_model

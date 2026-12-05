@@ -1161,11 +1161,12 @@ class PlexDlnaAdapter:
             self.wait_state_change_events.remove(r)
         self._update_stats(changed_state)
 
-    async def wait_for_event(
-        self,
-        timeout: float | None = None,  # noqa: ASYNC109  (long-poll: a timeout is a normal outcome, not an error)
-        interesting_fields: list[str] | None = None,
-    ) -> None:
+    async def wait_for_event(self, interesting_fields: list[str] | None = None) -> None:
+        """Wait for a state change in ``interesting_fields`` (any field if None).
+
+        Also returns when a newer waiter evicts this one. Bound the wait with
+        ``asyncio.timeout()``: cancellation removes the waiter.
+        """
         self.state.touch_access_time()
         event = asyncio.Event()
         entry: WaitStateChangeEntry = {"event": event, "interesting_fields": interesting_fields}
@@ -1177,11 +1178,9 @@ class PlexDlnaAdapter:
             e = self.wait_state_change_events.pop(0)
             e['event'].set()
         try:
-            await asyncio.wait_for(event.wait(), timeout)
-        except asyncio.exceptions.TimeoutError:
-            pass
+            await event.wait()
         finally:
-            # Always clean up the entry, whether event was set or timed out
+            # Always clean up the entry, whether the event was set or the wait was cancelled
             if entry in self.wait_state_change_events:
                 self.wait_state_change_events.remove(entry)
 

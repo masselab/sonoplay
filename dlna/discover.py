@@ -22,7 +22,7 @@ SSDP_SEARCH_TARGETS = [
 
 
 SEND_INTERVAL_SECS = 30
-RECENTLY_SEEN_THROTTLE_SECS = 60  # Ignore repeat announcements within this window
+RECENTLY_SEEN_THROTTLE_SECS = 60
 
 
 def build_msearch(st: str) -> str:

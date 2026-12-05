@@ -1,7 +1,5 @@
-"""Volume mapping utilities for heterogeneous device groups.
-
-Maps between unified group volume (0-100) and device-specific volume ranges.
-"""
+GROUP_VOLUME_MIN = 0
+GROUP_VOLUME_MAX = 100
 
 
 def map_volume_to_device(
@@ -9,21 +7,10 @@ def map_volume_to_device(
     device_min: int,
     device_max: int,
 ) -> int:
-    """Map 0-100 group volume to a device's actual volume range.
+    group_volume = max(GROUP_VOLUME_MIN, min(GROUP_VOLUME_MAX, group_volume))
 
-    Args:
-        group_volume: Group volume as 0-100 percentage
-        device_min: Device's minimum volume
-        device_max: Device's maximum volume
-
-    Returns:
-        Scaled volume for the device, as an integer
-    """
-    # Clamp input to valid range
-    group_volume = max(0, min(100, group_volume))
-
-    # Handle edge case of same min/max
-    if device_max == device_min:
+    device_has_single_volume_level = device_max == device_min
+    if device_has_single_volume_level:
         return device_min
 
     range_size = device_max - device_min
@@ -38,9 +25,9 @@ def map_device_to_group_volume(
     device_max: int,
 ) -> int:
     if device_max == device_min:
-        return 100 if device_volume >= device_min else 0
+        return GROUP_VOLUME_MAX if device_volume >= device_min else GROUP_VOLUME_MIN
 
     range_size = device_max - device_min
     percentage = ((device_volume - device_min) / range_size) * 100
 
-    return round(max(0, min(100, percentage)))
+    return round(max(GROUP_VOLUME_MIN, min(GROUP_VOLUME_MAX, percentage)))

@@ -22,7 +22,7 @@
 import asyncio
 from collections import OrderedDict
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from html import escape as xml_escape
 import logging
@@ -1055,8 +1055,11 @@ async def timeline_poll(request: Request,
         adapter = await adapter_by_device(device)
         adapter.state.touch_access_time()
         if wait == 1:
-            await adapter.wait_for_event(settings.plex_notify_interval * 20, interesting_fields=[
-                'state', 'volume', 'current_uri', 'elapsed_jump'])
+            with suppress(TimeoutError):
+                async with asyncio.timeout(settings.plex_notify_interval * 20):
+                    await adapter.wait_for_event(
+                        interesting_fields=["state", "volume", "current_uri", "elapsed_jump"]
+                    )
         max_poll_wait_iterations = 5
         poll_iterations = 0
         msg = await sub_man.msg_for_device(device)

@@ -289,7 +289,7 @@ class SubscribeManager:
                 wait_tasks = []
                 for device in target_devices:
                     adapter = await adapter_by_device(device)
-                    wait_tasks.append(asyncio.create_task(adapter.wait_for_event(wait_timeout)))
+                    wait_tasks.append(asyncio.create_task(adapter.wait_for_event()))
                 done, pending = await asyncio.wait(wait_tasks,
                                                    timeout=wait_timeout,
                                                    return_when=asyncio.FIRST_COMPLETED)

@@ -399,3 +399,20 @@ async def test_dlna_state_check_ignores_empty_state_and_callback_is_threadsafe()
         mock_rcts.call_args[0][0].close()
 
     mock_loop.call_soon_threadsafe.assert_called_once_with(event.set)
+
+
+@pytest.mark.asyncio
+async def test_wait_for_event_returns_on_change_and_cleans_up_on_timeout() -> None:
+    adapter = _make_adapter(uuid="dev-wait", state_str="PLAYING", has_queue=True)
+
+    waiter = asyncio.create_task(adapter.wait_for_event(interesting_fields=["volume"]))
+    await asyncio.sleep(0)
+    assert len(adapter.wait_state_change_events) == 1
+    adapter.wait_state_change_events[0]["event"].set()
+    await asyncio.wait_for(waiter, 1)
+    assert adapter.wait_state_change_events == []
+
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.01):
+            await adapter.wait_for_event()
+    assert adapter.wait_state_change_events == []

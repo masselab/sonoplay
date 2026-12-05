@@ -1,0 +1,13 @@
+SonoPlay
+Copyright (C) 2025-2026 SonoPlay contributors
+
+SonoPlay is a modified version of plexdlnaplayer:
+  https://github.com/songchenwen/plexdlnaplayer
+  Copyright (C) 2021 songchenwen
+
+The code has been modified since 2025. The full list of changes, with
+dates and authors, is in this project's git history.
+
+SonoPlay is free software, distributed under the GNU General Public
+License, version 3 or (at your option) any later version.
+See the LICENSE file for the full text.

@@ -40,7 +40,7 @@ RUN groupadd -r -g 999 sonoplay \
 COPY --from=builder --chown=999:999 /app/.venv /app/.venv
 COPY --chown=999:999 templates/ templates/
 COPY --chown=999:999 static/ static/
-COPY --chown=999:999 main.py version.py ./
+COPY --chown=999:999 main.py version.py LICENSE NOTICE ./
 COPY --chown=999:999 plex/ plex/
 COPY --chown=999:999 dlna/ dlna/
 COPY --chown=999:999 settings/ settings/

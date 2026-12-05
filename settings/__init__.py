@@ -1,23 +1,3 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
-#
-# Original work Copyright (C) 2021 songchenwen
-# Modified work Copyright (C) 2025 plexdlnaplayer-enhanced contributors
-#
-# This file is part of plexdlnaplayer-enhanced, a fork of plexdlnaplayer.
-# Original project: https://github.com/songchenwen/plexdlnaplayer
-#
-# Modifications from original:
-#   - Added atomic JSON writes to prevent data corruption
-#   - Added device statistics persistence (play count, duration)
-#   - Added onboarding state management
-#   - Added device status tracking (online/offline)
-#   - Integrated DataStore abstraction layer
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 import json

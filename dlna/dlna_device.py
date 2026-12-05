@@ -20,7 +20,7 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from html import escape as xml_escape
 import logging
 import re
@@ -212,7 +212,7 @@ class DlnaDeviceService:
         fields = ''
         for tag, value in data.items():
             escaped_value = xml_escape(as_text(value))
-            fields += '<{tag}>{value}</{tag}>'.format(tag=tag, value=escaped_value)
+            fields += f'<{tag}>{escaped_value}</{tag}>'
         payload = PAYLOAD_FMT.format(action=action, urn=self.urn, fields=fields)
         return payload
 
@@ -271,7 +271,7 @@ class DlnaDeviceService:
     ) -> DotMap | None:
         headers = {
             'Content-Type': 'text/xml; charset="utf-8"',
-            'SOAPACTION': '"{}#{}"'.format(self.urn, action),
+            'SOAPACTION': f'"{self.urn}#{action}"',
             'User-Agent': 'SonoPlay/1.0'
         }
         if client is None:
@@ -347,7 +347,7 @@ class DlnaDeviceService:
                         return None
                     self._last_errors.pop(action, None)
                     return info.Envelope.Body.get(f"{action}Response")
-            except (ClientConnectionError, asyncio.TimeoutError) as e:
+            except (TimeoutError, ClientConnectionError) as e:
                 if attempt < MAX_RETRIES:
                     logger.debug("dlna %s %s %s (attempt %d/%d), retrying: %s",
                                 self.device.name, action,
@@ -394,7 +394,7 @@ class DlnaDeviceService:
 
     def _mark_subscribed(self, sid: str | None, effective_timeout: int) -> None:
         self.sid = sid
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         self.next_subscribe_call_time = now + timedelta(seconds=(effective_timeout // 2))
         self._subscription_expiry = now + timedelta(seconds=effective_timeout)
         self._subscribe_failing = False
@@ -407,7 +407,7 @@ class DlnaDeviceService:
             logger.warning("dlna subscribe no host ip")
             return False
         if not force and self.next_subscribe_call_time is not None:
-            if datetime.now(timezone.utc) < self.next_subscribe_call_time:
+            if datetime.now(UTC) < self.next_subscribe_call_time:
                 return None
 
         request_timeout = aiohttp.ClientTimeout(total=settings.http_timeout_dlna)
@@ -458,7 +458,7 @@ class DlnaDeviceService:
         if self._subscription_expiry is None:
             return False
         margin = timedelta(seconds=self._resubscribe_margin_seconds)
-        return datetime.now(timezone.utc) >= (self._subscription_expiry - margin)
+        return datetime.now(UTC) >= (self._subscription_expiry - margin)
 
     async def get_spec(self, client: aiohttp.ClientSession | None = None) -> DotMap:
         if self._spec_info is not None:

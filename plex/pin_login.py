@@ -1,5 +1,4 @@
-import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 import logging
 import time
 from typing import TypedDict
@@ -27,7 +26,7 @@ PIN_CACHE_DURATION = timedelta(minutes=15)
 
 def cleanup_expired_pins() -> int:
     """Remove expired PINs from cache. Returns count of removed entries."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expired_uuids = []
 
     for uuid, cached in _pin_cache.items():
@@ -40,7 +39,7 @@ def cleanup_expired_pins() -> int:
                 expires = expires_str
             # Ensure timezone-aware comparison
             if expires.tzinfo is None:
-                expires = expires.replace(tzinfo=timezone.utc)
+                expires = expires.replace(tzinfo=UTC)
             if expires <= now:
                 expired_uuids.append(uuid)
 
@@ -76,7 +75,7 @@ def evict_if_needed() -> int:
 
 async def get_pin(device: PlexDeviceLike) -> tuple[str, str]:
     """Get a PIN for the device, using cached value if available and not expired"""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     # Evict if needed before adding new entry
     evict_if_needed()
@@ -105,7 +104,7 @@ async def get_pin(device: PlexDeviceLike) -> tuple[str, str]:
             }
 
             return pin_code, pin_id
-    except asyncio.TimeoutError:
+    except TimeoutError:
         logger.warning("Timeout getting PIN from plex.tv for %s", device.name)
         raise
     except Exception as e:
@@ -127,7 +126,7 @@ async def check_pin(pin_id: str | int, device: PlexDeviceLike) -> str | None:
             p.raise_for_status()
             d = xml2dict(await p.text())
             return d.pin['@authToken']
-    except asyncio.TimeoutError:
+    except TimeoutError:
         logger.warning("Timeout checking PIN with plex.tv for %s", device.name)
         return None
     except Exception as e:

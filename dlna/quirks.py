@@ -200,7 +200,7 @@ def set_device_quirk(uuid: str, quirk: str, value: QuirkValue) -> None:
     data = settings.load_data()
     device_data = data.get(uuid, {})
     raw_quirks = device_data.get("quirks")
-    quirks: dict[str, "JsonValue"] = (
+    quirks: dict[str, JsonValue] = (
         {k: v for k, v in raw_quirks.items()}
         if isinstance(raw_quirks, Mapping)
         else {}

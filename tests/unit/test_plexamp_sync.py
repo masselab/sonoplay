@@ -1,7 +1,7 @@
 """Unit tests for Plexamp / HEOS sync resilience and state-machine fixes."""
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 import sys
 from types import SimpleNamespace
@@ -152,7 +152,7 @@ def _make_adapter(
     dlna_state._muted = False
     dlna_state._current_uri = "http://example.com/track.flac"
     dlna_state._current_track_duration = 180000
-    dlna_state.last_access_time = datetime.now(timezone.utc) - timedelta(minutes=10)
+    dlna_state.last_access_time = datetime.now(UTC) - timedelta(minutes=10)
     adapter.state = dlna_state
     return adapter
 
@@ -185,7 +185,7 @@ async def test_subscriber_last_seen_refresh_and_ttl() -> None:
         sub = mgr.get_subscriber("target-1", "client-1")
         assert sub is not None
 
-        stale_ts = datetime.now(timezone.utc) - timedelta(seconds=350)
+        stale_ts = datetime.now(UTC) - timedelta(seconds=350)
         sub.last_seen = stale_ts
         mgr.update_command_id("target-1", "client-1", 2)
         assert sub.last_seen > stale_ts
@@ -231,8 +231,8 @@ async def test_subscriber_send_backoff_and_recovery() -> None:
 
     mock_http = MagicMock()
     mock_http.post.side_effect = [
-        _FakePostContext(error=asyncio.TimeoutError("sleep-1")),
-        _FakePostContext(error=asyncio.TimeoutError("sleep-2")),
+        _FakePostContext(error=TimeoutError("sleep-1")),
+        _FakePostContext(error=TimeoutError("sleep-2")),
         _FakePostContext(),
     ]
     with (

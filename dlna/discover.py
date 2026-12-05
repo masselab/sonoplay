@@ -3,8 +3,7 @@ from collections.abc import Awaitable, Callable
 import logging
 import socket
 import time
-
-from typing_extensions import override
+from typing import override
 
 from settings import settings
 from utils import DatagramTransportLike
@@ -29,7 +28,7 @@ RECENTLY_SEEN_THROTTLE_SECS = 60  # Ignore repeat announcements within this wind
 def build_msearch(st: str) -> str:
     params = [
         "M-SEARCH * HTTP/1.1",
-        "HOST: {0}:{1}".format(SSDP_BROADCAST_ADDR, SSDP_BROADCAST_PORT),
+        f"HOST: {SSDP_BROADCAST_ADDR}:{SSDP_BROADCAST_PORT}",
         "MAN: \"ssdp:discover\"",
         "MX: 2",
         f"ST: {st}",

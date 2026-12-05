@@ -19,7 +19,7 @@
 # (at your option) any later version.
 
 from collections.abc import Callable, Mapping
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 import json
 import logging
 import os
@@ -172,22 +172,22 @@ class Settings(BaseSettings):
 
     def load_data(self) -> "DataStoreMap":
         with _data_lock:
-            cache: "DataStoreMap | None" = getattr(self, "_data_cache", None)
+            cache: DataStoreMap | None = getattr(self, "_data_cache", None)
             if cache is not None:
                 return cache
             p = Path(self.config_path).joinpath(self.data_file_name)
             p.parent.mkdir(parents=True, exist_ok=True)
             if not p.exists():
-                empty: "DataStoreMap" = {}
+                empty: DataStoreMap = {}
                 object.__setattr__(self, "_data_cache", empty)
                 return empty
             try:
                 with open(p) as f:
-                    loaded: "DataStoreMap" = json.load(f)
+                    loaded: DataStoreMap = json.load(f)
                     object.__setattr__(self, "_data_cache", loaded)
                     return loaded
             except Exception:
-                fallback: "DataStoreMap" = {}
+                fallback: DataStoreMap = {}
                 object.__setattr__(self, "_data_cache", fallback)
                 return fallback
 
@@ -232,7 +232,7 @@ class Settings(BaseSettings):
             data = self.load_data()
             info = data.get(uuid, {})
             raw_stats = info.get("stats")
-            merged: "JsonObject" = {
+            merged: JsonObject = {
                 "play_count": DEFAULT_STATS["play_count"],
                 "play_duration_ms": DEFAULT_STATS["play_duration_ms"],
                 "status": DEFAULT_STATS["status"],
@@ -259,18 +259,18 @@ class Settings(BaseSettings):
             play_count = stats.get('play_count', 0)
             stats['play_count'] = (play_count if isinstance(play_count, int) else 0) + 1
             stats['status'] = 'playing'
-            stats['last_seen'] = datetime.now(timezone.utc).isoformat()
+            stats['last_seen'] = datetime.now(UTC).isoformat()
         self._mutate_device_stats(uuid, mutator)
 
     def add_play_duration_ms(self, uuid: str, delta_ms: int) -> None:
         def mutator(stats: "JsonObject") -> None:
             play_duration = stats.get('play_duration_ms', 0)
             stats['play_duration_ms'] = (play_duration if isinstance(play_duration, int) else 0) + max(0, delta_ms)
-            stats['last_seen'] = datetime.now(timezone.utc).isoformat()
+            stats['last_seen'] = datetime.now(UTC).isoformat()
         self._mutate_device_stats(uuid, mutator)
 
     def mark_device_status(self, uuid: str, status: str) -> None:
-        self.update_device_stats(uuid, status=status, last_seen=datetime.now(timezone.utc))
+        self.update_device_stats(uuid, status=status, last_seen=datetime.now(UTC))
 
 
 settings = Settings()

@@ -128,7 +128,7 @@ async def test_requested_volume_is_reported_while_applied(volume_adapter):
 async def test_failed_set_volume_drops_pending_values(volume_adapter):
     async def failing(volume):
         await asyncio.sleep(0.01)
-        raise asyncio.TimeoutError()
+        raise TimeoutError()
 
     volume_adapter.dlna.SetVolume = failing
     results = await asyncio.gather(*[volume_adapter.set_volume(v) for v in (10, 20)], return_exceptions=True)

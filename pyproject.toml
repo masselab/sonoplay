@@ -66,6 +66,7 @@ select = [
     "I",       # isort
     "UP",      # pyupgrade
     "B",       # flake8-bugbear
+    "ASYNC",   # flake8-async
     "ANN401",  # no Any in annotations
     "TID251",  # banned APIs (Any, cast)
 ]

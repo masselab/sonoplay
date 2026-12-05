@@ -28,6 +28,8 @@ TIMELINE_DISCONNECTED = '<MediaContainer commandID="{command_id}" disconnected="
                         '</MediaContainer>'
 
 
+STALE_SUBSCRIBER_CLEANUP_INTERVAL_SECONDS = 60
+
 CONTROLLABLE = 'playPause,stop,volume,shuffle,repeat,seekTo,skipPrevious,skipNext,stepBack,stepForward'
 
 TIMELINE_PLAYING = '<MediaContainer commandID="{command_id}"><Timeline controllable="' + CONTROLLABLE + '" ' \
@@ -36,7 +38,6 @@ TIMELINE_PLAYING = '<MediaContainer commandID="{command_id}"><Timeline controlla
 
 
 def format_timeline_state(state: AdapterStateDict) -> str:
-    """Format an adapter state dict into a Plex Timeline XML template."""
     payload = dict(state)
     payload["itemType"] = "music"
     filtered_state = {k: v for k, v in payload.items() if v is not None}
@@ -58,11 +59,6 @@ class SubscribeManager:
         return settings.subscriber_ttl_seconds
 
     def cleanup_stale_subscribers(self) -> int:
-        """Remove subscribers that haven't been seen within TTL.
-
-        Returns:
-            Number of subscribers removed.
-        """
         now = datetime.now(UTC)
         ttl = timedelta(seconds=self.subscriber_ttl_seconds)
         removed_count = 0
@@ -79,7 +75,6 @@ class SubscribeManager:
                 subs.remove(sub)
                 removed_count += 1
 
-            # Clean up empty lists
             if len(subs) == 0:
                 del self.subscribers[target_uuid]
                 self._stop_idle_dlna_subscription(target_uuid)
@@ -91,16 +86,14 @@ class SubscribeManager:
         target_uuid: str,
         device: DlnaDevice | VirtualDlnaDevice | None = None,
     ) -> None:
-        """Stop the renderer's UPnP event subscription once no Plex client follows it.
-
-        Kept while the adapter is busy, so it still sees track ends and auto-advances.
-        """
         if self.subscribers.get(target_uuid):
             return
         adapter = adapters.get(target_uuid)
-        if adapter is not None and adapter.is_busy:
-            logger.debug("skipping stop_subscribe for %s: adapter still active", adapter.dlna.name)
-            return
+        if adapter is not None:
+            adapter_needs_events_to_auto_advance = adapter.is_busy
+            if adapter_needs_events_to_auto_advance:
+                logger.debug("skipping stop_subscribe for %s: adapter still active", adapter.dlna.name)
+                return
         if device is None:
             device = next((d for d in devices if d.uuid == target_uuid), None)
         if device is None and adapter is not None:
@@ -109,11 +102,9 @@ class SubscribeManager:
             device.stop_subscribe()
 
     async def start_cleanup_task(self) -> None:
-        """Start background task to periodically clean stale subscribers."""
         self._cleanup_task = asyncio.create_task(self._cleanup_loop())
 
     async def stop_cleanup_task(self) -> None:
-        """Stop the background cleanup task."""
         if hasattr(self, '_cleanup_task') and self._cleanup_task:
             self._cleanup_task.cancel()
             try:
@@ -122,9 +113,8 @@ class SubscribeManager:
                 pass
 
     async def _cleanup_loop(self) -> None:
-        """Background loop that periodically cleans stale subscribers."""
         while self.running:
-            await asyncio.sleep(60)  # Run every minute
+            await asyncio.sleep(STALE_SUBSCRIBER_CLEANUP_INTERVAL_SECONDS)
             removed = self.cleanup_stale_subscribers()
             if removed > 0:
                 logger.info("Cleaned up %d stale subscriber(s)", removed)
@@ -256,15 +246,23 @@ class SubscribeManager:
         await asyncio.gather(*[sub.send(msg, device) for sub in subs])
 
     async def notify_device_disconnected(self, device: DlnaDevice | VirtualDlnaDevice) -> None:
-        """Tell the device's Plex clients the session ended, then drop them."""
-        # Next session must report its first "stopped" again.
-        self.last_server_notify_state.pop(device.uuid, None)
+        self._let_next_session_report_first_stopped(device.uuid)
         subs = self.subscribers.pop(device.uuid, [])
         await asyncio.gather(
             *[sub.send(TIMELINE_DISCONNECTED, device) for sub in subs],
             return_exceptions=True,
         )
         self._stop_idle_dlna_subscription(device.uuid, device=device)
+
+    def _let_next_session_report_first_stopped(self, device_uuid: str) -> None:
+        self.last_server_notify_state.pop(device_uuid, None)
+
+    @staticmethod
+    async def _cancel_leftover_event_waiters(pending: set[asyncio.Task[None]]) -> None:
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     async def start(self) -> None:
         await self.notify()
@@ -293,12 +291,7 @@ class SubscribeManager:
                 done, pending = await asyncio.wait(wait_tasks,
                                                    timeout=wait_timeout,
                                                    return_when=asyncio.FIRST_COMPLETED)
-                # Cancel leftover waiters so they don't pile up in each
-                # adapter's wait_state_change_events between iterations.
-                for task in pending:
-                    task.cancel()
-                if pending:
-                    await asyncio.gather(*pending, return_exceptions=True)
+                await self._cancel_leftover_event_waiters(pending)
             except asyncio.exceptions.TimeoutError:
                 pass
             try:

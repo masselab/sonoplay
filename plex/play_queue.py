@@ -8,10 +8,10 @@ from starlette.datastructures import QueryParams, URL
 if TYPE_CHECKING:
     from plex.adapters import PlexLib
 
-logger = logging.getLogger(__name__)
-
 from settings import settings
 from utils import DEFAULT_AUDIO_MIME_TYPE, build_didl_lite_metadata, g, mime_type_for_container
+
+logger = logging.getLogger(__name__)
 
 UNLIMITED = math.inf
 
@@ -162,7 +162,9 @@ class PlayQueue:
                 continue
             if self.start_offset is not None and offset < self.start_offset:
                 if not await self.more(after=False):
-                    raise IndexError(f"play queue cannot move backward to offset {offset}; start_offset={self.start_offset}")
+                    raise IndexError(
+                        f"play queue cannot move backward to offset {offset}; start_offset={self.start_offset}"
+                    )
                 continue
             break
 

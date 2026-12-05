@@ -36,12 +36,20 @@ from dotmap import DotMap
 if TYPE_CHECKING:
     from dlna.virtual.devices import VirtualDlnaDevice
 
-logger = logging.getLogger(__name__)
-
 from plex.adapters import remove_adapter
-from utils import xml2dict, escape_bare_ampersands, UPNP_RC_SERVICE_TYPE, UPNP_AVT_SERVICE_TYPE, g, extract_value, XmlValue
+from utils import (
+    xml2dict,
+    escape_bare_ampersands,
+    UPNP_RC_SERVICE_TYPE,
+    UPNP_AVT_SERVICE_TYPE,
+    g,
+    extract_value,
+    XmlValue,
+)
 from dlna.discover import guess_local_ip
 from settings import settings
+
+logger = logging.getLogger(__name__)
 
 PAYLOAD_FMT = '<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" ' \
               's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:{action} xmlns:u="{urn}">' \
@@ -316,7 +324,9 @@ class DlnaDeviceService:
                         raise ServerErrorException(response.status, response_text)
                     # 4xx and other errors still raise immediately
                     if not response.ok:
-                        raise Exception(f"service {self.control_url} {action} {response.status} {await response.text()}")
+                        raise Exception(
+                            f"service {self.control_url} {action} {response.status} {await response.text()}"
+                        )
                     self.device.repeat_error_count = 0
 
                     # Get response, sanitize for device quirks, parse defensively
@@ -350,7 +360,9 @@ class DlnaDeviceService:
                               self.device.name, action, MAX_RETRIES, str(e))
                 self.device.repeat_error_count += 1
                 if self.device.repeat_error_count >= ERROR_COUNT_TO_REMOVE:
-                    logger.warning("remove device %s due to %d connection errors", self.device.name, self.device.repeat_error_count)
+                    logger.warning(
+                        "remove device %s due to %d connection errors", self.device.name, self.device.repeat_error_count
+                    )
                     if asyncio.get_running_loop() == self.device.loop:
                         asyncio.create_task(self.device.remove_self())
                     else:
@@ -410,7 +422,9 @@ class DlnaDeviceService:
                 'SID': self.sid,
                 'Timeout': f'Second-{effective_timeout}',
             }
-            async with g.http.request("SUBSCRIBE", self.event_url, headers=renew_headers, timeout=request_timeout) as response:
+            async with g.http.request(
+                "SUBSCRIBE", self.event_url, headers=renew_headers, timeout=request_timeout
+            ) as response:
                 if response.ok:
                     self._mark_subscribed(response.headers.get("SID") or self.sid, effective_timeout)
                     logger.debug("%s renewed subscription (%s), expires in %ds",
@@ -588,7 +602,9 @@ class DlnaDevice:
         return None
 
     def __getattr__(self, item: str) -> Callable[..., Awaitable[DotMap | None]]:
-        def action(data: ActionDataInput = None, client: aiohttp.ClientSession | None = None) -> Awaitable[DotMap | None]:
+        def action(
+            data: ActionDataInput = None, client: aiohttp.ClientSession | None = None
+        ) -> Awaitable[DotMap | None]:
             return self.action(item, data=data if data is not None else {}, client=client)
         return action
 

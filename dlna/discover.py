@@ -6,10 +6,10 @@ import time
 
 from typing_extensions import override
 
-logger = logging.getLogger(__name__)
-
 from settings import settings
 from utils import DatagramTransportLike
+
+logger = logging.getLogger(__name__)
 
 SSDP_BROADCAST_PORT = 1900
 SSDP_BROADCAST_ADDR = "239.255.255.250"

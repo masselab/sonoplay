@@ -23,11 +23,11 @@ import asyncio
 from collections import OrderedDict
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from html import escape as xml_escape
 import logging
 import time
-from typing import NoReturn, NotRequired, TypedDict
+from typing import NoReturn, NotRequired, TypedDict, override
 
 import aiohttp
 from aiohttp import ClientConnectionError
@@ -36,7 +36,6 @@ from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
-from typing_extensions import override
 import uvicorn
 
 from dlna.discover import DlnaDiscover
@@ -207,7 +206,7 @@ class ApiDevicesResponseDict(TypedDict):
 
 
 @asynccontextmanager
-async def _lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
+async def _lifespan(_: FastAPI) -> AsyncGenerator[None]:
     await on_startup()
     try:
         yield
@@ -541,7 +540,7 @@ async def api_update_onboarding_state(payload: OnboardingStateUpdate) -> Onboard
 
     completed_at = None
     if payload.completed is True:
-        completed_at = datetime.now(timezone.utc).isoformat()
+        completed_at = datetime.now(UTC).isoformat()
     elif payload.completed is False:
         completed_at = None
 
@@ -1042,7 +1041,7 @@ async def timeline_poll(request: Request,
     try:
         if current_count > 3:
             logger.debug(f"High poll count: {current_count}")
-        begin_time = datetime.now(timezone.utc)
+        begin_time = datetime.now(UTC)
         await guess_host_ip(request)
         client_id = client_uuid or request.query_params.get("X-Plex-Client-Identifier")
         if client_id:
@@ -1074,8 +1073,8 @@ async def timeline_poll(request: Request,
             if msg is None:
                 msg = TIMELINE_STOPPED
         msg = msg.format(command_id=commandID)
-        if datetime.now(timezone.utc) - begin_time >= timedelta(milliseconds=500):
-            logger.debug(f"Slow poll request: {request.url} took {datetime.now(timezone.utc) - begin_time}")
+        if datetime.now(UTC) - begin_time >= timedelta(milliseconds=500):
+            logger.debug(f"Slow poll request: {request.url} took {datetime.now(UTC) - begin_time}")
         asyncio.create_task(sub_man.notify_server_device(device, force=True))
         return await build_response(msg, device=device, headers=timeline_poll_headers(device))
     finally:

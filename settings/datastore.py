@@ -16,7 +16,7 @@ Currently backed by JSON files, but can be swapped for SQLAlchemy/ORM later.
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 if TYPE_CHECKING:
@@ -240,7 +240,7 @@ class JSONDataStore(DataStore):
 
     @staticmethod
     def _stamp_last_seen(stats: DeviceStatsDict) -> None:
-        stats["last_seen"] = datetime.now(timezone.utc).isoformat()
+        stats["last_seen"] = datetime.now(UTC).isoformat()
 
     def increment_play_count(self, uuid: str) -> None:
         """Increment play count for a device."""

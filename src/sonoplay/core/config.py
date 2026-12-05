@@ -5,7 +5,7 @@ and the atomic_write_json utility for safe JSON file writes.
 """
 
 from collections.abc import Callable, Mapping
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 import json
 import logging
 import os
@@ -206,18 +206,18 @@ class Settings(BaseSettings):
             play_count = stats.get('play_count', 0)
             stats['play_count'] = (play_count if isinstance(play_count, int) else 0) + 1
             stats['status'] = 'playing'
-            stats['last_seen'] = datetime.now(timezone.utc).isoformat()
+            stats['last_seen'] = datetime.now(UTC).isoformat()
         self._mutate_device_stats(uuid, mutator)
 
     def add_play_duration_ms(self, uuid: str, delta_ms: int) -> None:
         def mutator(stats: JsonObject) -> None:
             play_duration = stats.get('play_duration_ms', 0)
             stats['play_duration_ms'] = (play_duration if isinstance(play_duration, int) else 0) + max(0, delta_ms)
-            stats['last_seen'] = datetime.now(timezone.utc).isoformat()
+            stats['last_seen'] = datetime.now(UTC).isoformat()
         self._mutate_device_stats(uuid, mutator)
 
     def mark_device_status(self, uuid: str, status: str) -> None:
-        self.update_device_stats(uuid, status=status, last_seen=datetime.now(timezone.utc))
+        self.update_device_stats(uuid, status=status, last_seen=datetime.now(UTC))
 
 
 # Global settings singleton

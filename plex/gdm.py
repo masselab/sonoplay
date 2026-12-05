@@ -1,8 +1,7 @@
 import asyncio
 import logging
 import socket
-
-from typing_extensions import override
+from typing import override
 
 from settings import settings
 from utils import DatagramTransportLike, PlexDeviceLike
@@ -29,7 +28,7 @@ def get_protocol(gdm: "PlexGDM") -> type[asyncio.DatagramProtocol]:
                 raise TypeError(f"Expected datagram transport, got {type(transport).__name__}")
             self.transport = transport
             self.is_connected = True
-            self.transport.sendto(f"HELLO * HTTP/1.0\n{gdm.client_data}".encode('utf8'),
+            self.transport.sendto(f"HELLO * HTTP/1.0\n{gdm.client_data}".encode(),
                                   (GDM_MULTICAST_ADDR, GDM_MULTICAST_PORT))
 
         @override
@@ -82,7 +81,7 @@ class PlexGDM:
         }
         client_data = ""
         for key, value in data.items():
-            client_data += "%s: %s\n" % (key, value)
+            client_data += f"{key}: {value}\n"
         return client_data
 
     def init_socket(self) -> None:

@@ -22,7 +22,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 import html
 import logging
 import math
@@ -171,7 +171,7 @@ class PlexLib:
         self.token: str = ''
         self.machine_id: str = ''
         self.client_identifier: str = ''
-        self.device: "DlnaDevice | VirtualDlnaDevice | None" = None
+        self.device: DlnaDevice | VirtualDlnaDevice | None = None
 
     def build_url(self, resource: str, token: bool = True) -> str:
         if settings.pms_address:
@@ -285,7 +285,7 @@ class DlnaState:
         self.change_session_lock: asyncio.Lock | None = None
         self._check_all_next_loop = False
         self.looping_wait_event: asyncio.Event | None = None
-        self.last_access_time = datetime.now(timezone.utc)
+        self.last_access_time = datetime.now(UTC)
         self.start_looping()
 
     def start_looping(self) -> None:
@@ -432,7 +432,7 @@ class DlnaState:
         Call this from adapter code when handling user-initiated actions
         (polling, playback control) to keep the state loop running at high frequency.
         """
-        self.last_access_time = datetime.now(timezone.utc)
+        self.last_access_time = datetime.now(UTC)
         self._wakeup_loop()
 
     def __del__(self) -> None:
@@ -564,7 +564,7 @@ class DlnaState:
     def loop_interval(self) -> float:
         if self.state in ("PLAYING", "TRANSITIONING"):
             return 0.8
-        if datetime.now(timezone.utc) - self.last_access_time >= timedelta(seconds=90):
+        if datetime.now(UTC) - self.last_access_time >= timedelta(seconds=90):
             return settings.adapter_idle_interval
         if self.state in ("STOPPED", "NO_MEDIA_PRESENT", None):
             # Watched but idle: no position to track, relax the SOAP chatter.
@@ -577,7 +577,7 @@ class DlnaState:
             return
         try:
             await asyncio.wait_for(self.looping_wait_event.wait(), timeout=self.loop_interval)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pass
         except Exception as e:
             logger.debug("Expected cleanup error during loop wait: %s", e)
@@ -703,12 +703,12 @@ class PlexDlnaAdapter:
         self.stats_play_duration_ms: int = stored_stats.get('play_duration_ms', 0)
         self.stats_session_start: datetime | None = None
         self._controlled_by_virtual_device = False
-        self._virtual_controller_ref: Optional[weakref.ReferenceType["VirtualDlnaDevice"]] = None
+        self._virtual_controller_ref: weakref.ReferenceType[VirtualDlnaDevice] | None = None
         self._transport_lock = asyncio.Lock()
         self._operation_sequence = 0
         self._active_operation_id = 0
-        self._active_target_uri: Optional[str] = None
-        self._active_operation_event: Optional[asyncio.Event] = None
+        self._active_target_uri: str | None = None
+        self._active_operation_event: asyncio.Event | None = None
         self._active_operation_uri_confirmed = False
         self._active_operation_state_ready = False
         self._active_operation_state_confirmed = False
@@ -718,13 +718,13 @@ class PlexDlnaAdapter:
         self._transport_max_attempts = 3
         self._suppress_auto_next = False
         self._transport_cancel_requested = False
-        self._last_operation_finish_time: Optional[float] = None
+        self._last_operation_finish_time: float | None = None
         self._post_operation_protection_window = 2.0
-        self._last_finished_target_uri: Optional[str] = None
+        self._last_finished_target_uri: str | None = None
         self._in_false_stop_recovery = False
         self._auto_next_in_flight = False
         self._seen_playing_since_operation = False
-        self._operation_start_time: Optional[float] = None
+        self._operation_start_time: float | None = None
         self._requested_volume: int | None = None
         self._requested_volume_until: float = 0.0
         self._volume_lock: asyncio.Lock | None = None
@@ -1198,7 +1198,7 @@ class PlexDlnaAdapter:
 
         if 'state' not in changed_state.keys():
             return
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         current_state = self._normalize_state(self.state.state)
 
         if current_state == "PLAYING" and self.stats_session_start is None:
@@ -1221,7 +1221,7 @@ class PlexDlnaAdapter:
         playing = session_start is not None and self._normalize_state(self.state.state) == "PLAYING"
         current_session_ms = 0
         if playing and session_start is not None:
-            current_session_ms = int((datetime.now(timezone.utc) - session_start).total_seconds() * 1000)
+            current_session_ms = int((datetime.now(UTC) - session_start).total_seconds() * 1000)
         status = "playing" if playing else "online"
         return {
             "play_count": self.stats_play_count,
@@ -1354,7 +1354,7 @@ class PlexDlnaAdapter:
         try:
             await asyncio.wait_for(self._active_operation_event.wait(), timeout=self._transport_settle_timeout)
             logger.debug("%s transport operation %d settled", self.dlna.name, operation_id)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.debug("%s transport operation %d timed out waiting for settle", self.dlna.name, operation_id)
             return False
         return self._active_operation_state_confirmed and self._active_operation_id == operation_id
@@ -1551,7 +1551,7 @@ class PlexDlnaAdapter:
                     await self.update_plex_tv_connection()
                 except asyncio.CancelledError:
                     raise
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     logger.warning("Plex TV connection update timed out for %s", self.dlna.name)
                 except Exception:
                     logger.exception("Unexpected error updating Plex TV connection")

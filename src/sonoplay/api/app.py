@@ -25,7 +25,7 @@ def create_app() -> FastAPI:
     from sonoplay.api.routes.health import set_startup_time
 
     @asynccontextmanager
-    async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
+    async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         set_startup_time(time.time())
         yield
 

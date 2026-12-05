@@ -3,8 +3,7 @@
 import logging
 import re
 import sys
-
-from typing_extensions import override
+from typing import override
 
 _LEVELS = {
     "DEBUG": logging.DEBUG,

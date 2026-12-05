@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from html import escape as html_escape
 import logging
 import time
@@ -63,7 +63,7 @@ class SubscribeManager:
         Returns:
             Number of subscribers removed.
         """
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         ttl = timedelta(seconds=self.subscriber_ttl_seconds)
         removed_count = 0
 
@@ -139,10 +139,10 @@ class SubscribeManager:
         s = self.get_subscriber(target_uuid, client_uuid)
         if s is not None:
             s.command_id = command_id
-            s.last_seen = datetime.now(timezone.utc)
+            s.last_seen = datetime.now(UTC)
 
     def touch_subscriber(self, uuid: str) -> None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         for subs in self.subscribers.values():
             for sub in subs:
                 if sub.uuid == uuid:
@@ -213,7 +213,7 @@ class SubscribeManager:
                 except Exception as e:
                     body = await res.text()
                     logger.error("notify server error: %s, %s, %s", e, body, params)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.debug("notify server timeout for %s", device.name)
         except Exception as e:
             logger.warning("notify server failed for %s: %s", device.name, e)
@@ -327,7 +327,7 @@ class Subscriber:
         self.command_id = command_id
         self.url = f"{protocol}://{host}:{port}/:/timeline"
         self.manager = manager
-        self.last_seen = datetime.now(timezone.utc)
+        self.last_seen = datetime.now(UTC)
         self.consecutive_errors = 0
         self._backoff_until: float = 0.0
 
@@ -342,7 +342,7 @@ class Subscriber:
         self.command_id = command_id
         self.url = f"{protocol}://{host}:{port}/:/timeline"
         self.reset_backoff()
-        self.last_seen = datetime.now(timezone.utc)
+        self.last_seen = datetime.now(UTC)
 
     async def send(self, msg: str, device: DlnaDevice | VirtualDlnaDevice) -> None:
         if time.monotonic() < self._backoff_until:
@@ -357,7 +357,7 @@ class Subscriber:
             ) as response:
                 response.raise_for_status()
                 self.reset_backoff()
-                self.last_seen = datetime.now(timezone.utc)
+                self.last_seen = datetime.now(UTC)
         except Exception as e:
             self.consecutive_errors += 1
             delay = self.BACKOFF_DELAYS[min(self.consecutive_errors - 1, len(self.BACKOFF_DELAYS) - 1)]

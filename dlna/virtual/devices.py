@@ -12,7 +12,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 import json
 import logging
 from pathlib import Path
@@ -183,7 +183,7 @@ class UnknownMemberError(VirtualDeviceError):
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _store_path() -> Path:
@@ -372,7 +372,7 @@ class VirtualDlnaDevice:
         self._lock = asyncio.Lock()
         # Track if this virtual device is actively playing (commanded to play, not just members playing)
         self._is_actively_playing = False
-        self._attached_adapters: dict[str, "PlexDlnaAdapter"] = {}
+        self._attached_adapters: dict[str, PlexDlnaAdapter] = {}
         self._suspended_member_uuids: set[str] = set()
         self._active_target_uri: str | None = None
 
@@ -414,7 +414,7 @@ class VirtualDlnaDevice:
     async def _resolve_members(self) -> tuple[list["DlnaDevice"], list[str]]:
         from dlna.dlna_device import devices as physical_devices  # avoid circular import
 
-        resolved: list["DlnaDevice"] = []
+        resolved: list[DlnaDevice] = []
         member_order = {uuid: idx for idx, uuid in enumerate(self.member_uuids)}
 
         for device in physical_devices:
@@ -1286,7 +1286,7 @@ def capability_signature(device: "DlnaDevice") -> str:
 async def _resolve_physical_members(member_uuids: Iterable[str]) -> list["DlnaDevice"]:
     from dlna.dlna_device import devices as physical_devices
 
-    resolved: list["DlnaDevice"] = []
+    resolved: list[DlnaDevice] = []
     requested = list(dict.fromkeys(member_uuids))  # preserve order, remove duplicates
     by_uuid = {device.uuid: device for device in physical_devices}
     for member_uuid in requested:

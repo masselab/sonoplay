@@ -64,6 +64,7 @@ select = [
     "F",       # pyflakes
     "E",       # pycodestyle errors
     "I",       # isort
+    "UP",      # pyupgrade
     "ANN401",  # no Any in annotations
     "TID251",  # banned APIs (Any, cast)
 ]

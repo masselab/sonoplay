@@ -1,7 +1,7 @@
 """Unit tests for idle DLNA subscription cleanup and external playback takeover."""
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 import sys
 from types import SimpleNamespace
@@ -209,7 +209,7 @@ async def test_cleanup_stale_subscribers_stops_idle_dlna_and_keeps_playing_alive
 
     await mgr.add_subscriber("dev-idle", "c1", "10.0.0.5", 32400)
     await mgr.add_subscriber("dev-play", "c2", "10.0.0.6", 32400)
-    stale_time = datetime.now(timezone.utc) - timedelta(seconds=90)
+    stale_time = datetime.now(UTC) - timedelta(seconds=90)
     mgr.subscribers["dev-idle"][0].last_seen = stale_time
     mgr.subscribers["dev-play"][0].last_seen = stale_time
 

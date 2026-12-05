@@ -1,160 +1,101 @@
-"""Unit tests for Plexamp / HEOS sync resilience and state-machine fixes."""
-
 import asyncio
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from functools import lru_cache
-import sys
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
+from dotmap import DotMap
 import pytest
 
-if TYPE_CHECKING:
-    from dlna.dlna_device import DlnaDevice
-    from plex.adapters import DlnaState, PlexDlnaAdapter
-    from plex.subscribe import SubscribeManager
+from plex.adapters import DlnaState, PlexDlnaAdapter, adapters
+from plex.plexserver import timeline_poll
+from plex.subscribe import TIMELINE_STOPPED, SubscribeManager
+
+type AdapterFactory = Callable[..., PlexDlnaAdapter]
+type FakeDlnaFactory = Callable[[str], MagicMock]
+
+SUBSCRIBER_SEND_TIMEOUT_SECONDS = 3
 
 
-@lru_cache(maxsize=1)
-def _load_real_modules() -> tuple[
-    type["DlnaDevice"],
-    type["DlnaState"],
-    type["PlexDlnaAdapter"],
-    dict[str, "PlexDlnaAdapter"],
-    object,
-    str,
-    type["SubscribeManager"],
-]:
-    """Clear any stubbed sys.modules entries from earlier test files and import real modules."""
-    stub_prefixes = (
-        "utils",
-        "dotmap",
-        "xmltodict",
-        "settings",
-        "aiohttp",
-        "dlna",
-        "plex",
-        "starlette",
-        "fastapi",
-        "pydantic",
-        "jinja2",
-        "uvicorn",
-        "version",
-    )
-    for key in list(sys.modules):
-        if not (key in stub_prefixes or key.startswith(tuple(f"{p}." for p in stub_prefixes))):
-            continue
-        mod = sys.modules[key]
-        if isinstance(mod, MagicMock) or (
-            hasattr(mod, "__file__") and mod.__file__ and "<stub" in str(mod.__file__)
-        ):
-            del sys.modules[key]
+@pytest.fixture
+def make_adapter(make_fake_dlna: FakeDlnaFactory) -> AdapterFactory:
+    def build(
+        *,
+        uuid: str = "dev-1",
+        state_str: str | None = "STOPPED",
+        has_queue: bool = True,
+    ) -> PlexDlnaAdapter:
+        adapter = PlexDlnaAdapter.__new__(PlexDlnaAdapter)
+        adapter.dlna = make_fake_dlna(uuid)
+        adapter.loop = asyncio.get_running_loop()
+        adapter._active_operation_id = 0
+        adapter._active_target_uri = None
+        adapter._active_operation_event = None
+        adapter._active_operation_uri_confirmed = False
+        adapter._active_operation_state_ready = False
+        adapter._active_operation_state_confirmed = False
+        adapter._active_operation_target_paused = False
+        adapter._transport_state_override = None
+        adapter._auto_next_in_flight = False
+        adapter._seen_playing_since_operation = False
+        adapter._operation_start_time = 0.0
+        adapter._last_finished_operation_time = 0.0
+        adapter._last_finished_operation_uri = None
+        adapter._in_false_stop_recovery = False
+        adapter._controlled_by_virtual_device = False
+        adapter._suppress_auto_next = False
+        adapter._transport_cancel_requested = False
+        adapter.state_changed = AsyncMock()
+        adapter.wait_state_change_events = []
+        adapter.no_notice = False
+        adapter.shuffle = 0
+        adapter.plex_lib = MagicMock()
+        adapter.plex_lib.get_info.return_value = {
+            "protocol": "http",
+            "address": "127.0.0.1",
+            "port": 32400,
+            "machineIdentifier": "pms-1",
+        }
+        if has_queue:
+            queue = MagicMock()
+            queue.repeat = 0
+            queue.allow_shuffle = AsyncMock(return_value=False)
+            queue.get_track_info = AsyncMock(
+                return_value={
+                    "duration": 180000,
+                    "key": "/library/metadata/1",
+                    "ratingKey": "1",
+                    "containerKey": "/playQueues/1",
+                    "playQueueID": 1,
+                    "playQueueVersion": 1,
+                    "playQueueItemID": 10,
+                    "title": "Track",
+                    "artist": "Artist",
+                    "album": "Album",
+                    "thumb": "",
+                    "art": "",
+                    "grandparentThumb": "",
+                    "parentThumb": "",
+                }
+            )
+            adapter.queue = queue
+        else:
+            adapter.queue = None
 
-    if isinstance(getattr(sys.modules.get("plex.adapters"), "parse_timedelta", None), MagicMock) or isinstance(
-        getattr(sys.modules.get("plex.subscribe"), "settings", None), MagicMock
-    ):
-        for mod_name in list(sys.modules):
-            if mod_name == "plex" or mod_name.startswith("plex."):
-                sys.modules.pop(mod_name, None)
+        with patch.object(DlnaState, "start_looping"):
+            dlna_state = DlnaState(adapter, adapter.state_changed_callback)
+        dlna_state._state = state_str
+        dlna_state._elapsed = 1234
+        dlna_state._volume = 50
+        dlna_state._muted = False
+        dlna_state._current_uri = "http://example.com/track.flac"
+        dlna_state._current_track_duration = 180000
+        dlna_state.last_access_time = datetime.now(UTC) - timedelta(minutes=10)
+        adapter.state = dlna_state
+        return adapter
 
-    from dlna.dlna_device import DlnaDevice
-    import dlna.quirks  # noqa: F401
-    from plex.adapters import DlnaState, PlexDlnaAdapter, adapters
-    from plex.plexserver import timeline_poll
-    from plex.subscribe import TIMELINE_STOPPED, SubscribeManager
-
-    return DlnaDevice, DlnaState, PlexDlnaAdapter, adapters, timeline_poll, TIMELINE_STOPPED, SubscribeManager
-
-
-def _make_fake_dlna(dlna_cls: type["DlnaDevice"], uuid: str = "dev-1", name: str = "Denon HEOS") -> MagicMock:
-    dlna = MagicMock(spec=dlna_cls)
-    dlna.uuid = uuid
-    dlna.name = name
-    dlna.volume_min = 0
-    dlna.volume_max = 100
-    dlna.volume_step = 1
-    dlna.get_subscribe_timeout = MagicMock(return_value=300)
-    dlna.stop_subscribe = MagicMock()
-    return dlna
-
-
-def _make_adapter(
-    *,
-    uuid: str = "dev-1",
-    state_str: str | None = "STOPPED",
-    has_queue: bool = True,
-) -> "PlexDlnaAdapter":
-    dlna_cls, dlna_state_cls, adapter_cls, _, _, _, _ = _load_real_modules()
-    adapter = adapter_cls.__new__(adapter_cls)
-    adapter.dlna = _make_fake_dlna(dlna_cls, uuid=uuid)
-    adapter.loop = asyncio.get_running_loop()
-    adapter._active_operation_id = 0
-    adapter._active_target_uri = None
-    adapter._active_operation_event = None
-    adapter._active_operation_uri_confirmed = False
-    adapter._active_operation_state_ready = False
-    adapter._active_operation_state_confirmed = False
-    adapter._active_operation_target_paused = False
-    adapter._transport_state_override = None
-    adapter._auto_next_in_flight = False
-    adapter._seen_playing_since_operation = False
-    adapter._operation_start_time = 0.0
-    adapter._last_finished_operation_time = 0.0
-    adapter._last_finished_operation_uri = None
-    adapter._in_false_stop_recovery = False
-    adapter._controlled_by_virtual_device = False
-    adapter._suppress_auto_next = False
-    adapter._transport_cancel_requested = False
-    adapter.state_changed = AsyncMock()
-    adapter.wait_state_change_events = []
-    adapter.no_notice = False
-    adapter.shuffle = 0
-    adapter.plex_lib = MagicMock()
-    adapter.plex_lib.get_info.return_value = {
-        "protocol": "http",
-        "address": "127.0.0.1",
-        "port": 32400,
-        "machineIdentifier": "pms-1",
-    }
-    if has_queue:
-        queue = MagicMock()
-        queue.repeat = 0
-        queue.allow_shuffle = AsyncMock(return_value=False)
-        queue.get_track_info = AsyncMock(
-            return_value={
-                "duration": 180000,
-                "key": "/library/metadata/1",
-                "ratingKey": "1",
-                "containerKey": "/playQueues/1",
-                "playQueueID": 1,
-                "playQueueVersion": 1,
-                "playQueueItemID": 10,
-                "title": "Track",
-                "artist": "Artist",
-                "album": "Album",
-                "thumb": "",
-                "art": "",
-                "grandparentThumb": "",
-                "parentThumb": "",
-            }
-        )
-        adapter.queue = queue
-    else:
-        adapter.queue = None
-
-    with patch.object(dlna_state_cls, "start_looping"):
-        dlna_state = dlna_state_cls(adapter, adapter.state_changed_callback)
-    dlna_state._state = state_str
-    dlna_state._elapsed = 1234
-    dlna_state._volume = 50
-    dlna_state._muted = False
-    dlna_state._current_uri = "http://example.com/track.flac"
-    dlna_state._current_track_duration = 180000
-    dlna_state.last_access_time = datetime.now(UTC) - timedelta(minutes=10)
-    adapter.state = dlna_state
-    return adapter
+    return build
 
 
 class _FakePostContext:
@@ -175,9 +116,8 @@ class _FakePostContext:
 
 
 @pytest.mark.asyncio
-async def test_subscriber_last_seen_refresh_and_ttl() -> None:
-    dlna_cls, _, _, _, _, _, subscribe_mgr_cls = _load_real_modules()
-    mgr = subscribe_mgr_cls()
+async def test_subscriber_last_seen_refresh_and_ttl(make_fake_dlna: FakeDlnaFactory) -> None:
+    mgr = SubscribeManager()
     mgr.subscribers = {}
 
     with patch("plex.subscribe.settings", SimpleNamespace(subscriber_ttl_seconds=300)):
@@ -207,7 +147,7 @@ async def test_subscriber_last_seen_refresh_and_ttl() -> None:
         assert same_sub.last_seen > stale_ts
 
         sub.last_seen = stale_ts
-        device = _make_fake_dlna(dlna_cls, "target-1")
+        device = make_fake_dlna("target-1")
         mock_http = MagicMock()
         mock_http.post.return_value = _FakePostContext()
         with (
@@ -220,14 +160,13 @@ async def test_subscriber_last_seen_refresh_and_ttl() -> None:
 
 
 @pytest.mark.asyncio
-async def test_subscriber_send_backoff_and_recovery() -> None:
-    dlna_cls, _, _, _, _, _, subscribe_mgr_cls = _load_real_modules()
-    mgr = subscribe_mgr_cls()
+async def test_subscriber_send_backoff_and_recovery(make_fake_dlna: FakeDlnaFactory) -> None:
+    mgr = SubscribeManager()
     mgr.subscribers = {}
     await mgr.add_subscriber("target-1", "client-mobile", "10.0.0.5", 32400)
     sub = mgr.get_subscriber("target-1", "client-mobile")
     assert sub is not None
-    device = _make_fake_dlna(dlna_cls, "target-1")
+    device = make_fake_dlna("target-1")
 
     mock_http = MagicMock()
     mock_http.post.side_effect = [
@@ -235,46 +174,53 @@ async def test_subscriber_send_backoff_and_recovery() -> None:
         _FakePostContext(error=TimeoutError("sleep-2")),
         _FakePostContext(),
     ]
+    first_failure_at = 100.0
+    inside_first_two_second_backoff = 101.0
+    after_first_backoff = 102.5
+    after_second_four_second_backoff = 107.0
+    clock_readings = [
+        first_failure_at,
+        first_failure_at,
+        inside_first_two_second_backoff,
+        after_first_backoff,
+        after_first_backoff,
+        after_second_four_second_backoff,
+        after_second_four_second_backoff,
+    ]
     with (
         patch("plex.subscribe.g._http", mock_http),
         patch("plex.subscribe.subscriber_send_headers", return_value={}),
-        patch("plex.subscribe.time.monotonic", side_effect=[100.0, 100.0, 101.0, 102.5, 102.5, 107.0, 107.0]),
+        patch("plex.subscribe.time.monotonic", side_effect=clock_readings),
     ):
-        # 1st attempt fails -> backoff 2s (until 102.0)
         await sub.send("<MediaContainer commandID=\"{command_id}\"/>", device)
         assert sub.consecutive_errors == 1
         assert mgr.get_subscriber("target-1", "client-mobile") is sub
 
-        # Within backoff window (101.0 < 102.0) -> skipped, no HTTP call
         await sub.send("<MediaContainer commandID=\"{command_id}\"/>", device)
         assert mock_http.post.call_count == 1
 
-        # After backoff expires (102.5 >= 102.0) -> 2nd failure -> backoff 4s (until 106.5)
         await sub.send("<MediaContainer commandID=\"{command_id}\"/>", device)
         assert sub.consecutive_errors == 2
         assert mgr.get_subscriber("target-1", "client-mobile") is sub
 
-        # After 2nd backoff expires (107.0 >= 106.5) -> succeeds and resets
         await sub.send("<MediaContainer commandID=\"{command_id}\"/>", device)
         assert sub.consecutive_errors == 0
         assert mock_http.post.call_count == 3
 
-        # Verify timeout=3s was passed
         _, kwargs = mock_http.post.call_args
-        assert kwargs["timeout"].total == 3
+        assert kwargs["timeout"].total == SUBSCRIBER_SEND_TIMEOUT_SECONDS
 
 
 @pytest.mark.asyncio
-async def test_remove_subscriber_skips_stop_subscribe_when_active() -> None:
-    _, _, _, adapters_map, _, _, subscribe_mgr_cls = _load_real_modules()
-    mgr = subscribe_mgr_cls()
+async def test_remove_subscriber_skips_stop_subscribe_when_active(make_adapter: AdapterFactory) -> None:
+    mgr = SubscribeManager()
     mgr.subscribers = {}
-    adapter = _make_adapter(uuid="dev-playing", state_str="PLAYING", has_queue=True)
+    adapter = make_adapter(uuid="dev-playing", state_str="PLAYING", has_queue=True)
     await mgr.add_subscriber("dev-playing", "client-1", "10.0.0.5", 32400)
 
     with (
         patch("plex.subscribe.get_device_by_uuid", AsyncMock(return_value=adapter.dlna)),
-        patch.dict(adapters_map, {"dev-playing": adapter}, clear=False),
+        patch.dict(adapters, {"dev-playing": adapter}, clear=False),
     ):
         await mgr.remove_subscriber("client-1", target_uuid="dev-playing")
 
@@ -282,19 +228,18 @@ async def test_remove_subscriber_skips_stop_subscribe_when_active() -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_state_and_msg_for_device_preserve_playing_during_transition() -> None:
-    _, _, _, _, _, timeline_stopped, subscribe_mgr_cls = _load_real_modules()
-    adapter = _make_adapter(uuid="dev-trans", state_str="STOPPED", has_queue=True)
+async def test_get_state_and_msg_for_device_preserve_playing_during_transition(make_adapter: AdapterFactory) -> None:
+    adapter = make_adapter(uuid="dev-trans", state_str="STOPPED", has_queue=True)
     adapter._transport_state_override = {"state": "TRANSITIONING", "current_uri": "http://example.com/2.flac"}
 
     state = await adapter.get_state()
     assert state["state"] == "playing"
 
-    mgr = subscribe_mgr_cls()
+    mgr = SubscribeManager()
     with patch("plex.subscribe.adapter_by_device", AsyncMock(return_value=adapter)):
         msg = await mgr.msg_for_device(adapter.dlna)
     assert msg is not None
-    assert msg != timeline_stopped
+    assert msg != TIMELINE_STOPPED
     assert 'state="playing"' in msg
 
     adapter._transport_state_override = None
@@ -304,13 +249,12 @@ async def test_get_state_and_msg_for_device_preserve_playing_during_transition()
     with patch("plex.subscribe.adapter_by_device", AsyncMock(return_value=adapter)):
         msg_auto = await mgr.msg_for_device(adapter.dlna)
     assert msg_auto is not None
-    assert msg_auto != timeline_stopped
+    assert msg_auto != TIMELINE_STOPPED
 
 
 @pytest.mark.asyncio
-async def test_timeline_poll_caps_wait_and_touches_access_time() -> None:
-    _, _, _, _, timeline_poll_fn, _, _ = _load_real_modules()
-    adapter = _make_adapter(uuid="dev-poll", state_str="PLAYING", has_queue=True)
+async def test_timeline_poll_caps_wait_and_touches_access_time(make_adapter: AdapterFactory) -> None:
+    adapter = make_adapter(uuid="dev-poll", state_str="PLAYING", has_queue=True)
     adapter.no_notice = True
     old_access = adapter.state.last_access_time
 
@@ -334,7 +278,7 @@ async def test_timeline_poll_caps_wait_and_touches_access_time() -> None:
         patch("plex.plexserver.asyncio.sleep", AsyncMock()) as mock_sleep,
         patch("plex.plexserver.settings", SimpleNamespace(plex_notify_interval=0.5)),
     ):
-        response = await timeline_poll_fn(
+        response = await timeline_poll(
             request=request,
             commandID=7,
             wait=0,
@@ -350,8 +294,8 @@ async def test_timeline_poll_caps_wait_and_touches_access_time() -> None:
 
 
 @pytest.mark.asyncio
-async def test_dlna_state_check_ignores_empty_state_and_callback_is_threadsafe() -> None:
-    adapter = _make_adapter(uuid="dev-check", state_str="PLAYING", has_queue=True)
+async def test_dlna_state_check_ignores_empty_state_and_callback_is_threadsafe(make_adapter: AdapterFactory) -> None:
+    adapter = make_adapter(uuid="dev-check", state_str="PLAYING", has_queue=True)
     dlna_state = adapter.state
     dlna_state.begin_change_session = MagicMock()
     dlna_state.end_change_session = MagicMock(return_value=None)
@@ -372,7 +316,6 @@ async def test_dlna_state_check_ignores_empty_state_and_callback_is_threadsafe()
 
     assert dlna_state.state == "PLAYING"
 
-    # Verify state_changed_callback uses loop.call_soon_threadsafe for _active_operation_event.set
     event = asyncio.Event()
     adapter._active_operation_id = 1
     adapter._active_target_uri = "http://example.com/track.flac"
@@ -386,14 +329,7 @@ async def test_dlna_state_check_ignores_empty_state_and_callback_is_threadsafe()
     mock_loop.is_running.return_value = True
     adapter.loop = mock_loop
 
-    class _Change(dict[str, object]):
-        def __getattr__(self, name: str) -> object:
-            return self.get(name)
-
-        def toDict(self) -> dict[str, object]:
-            return dict(self)
-
-    changed = _Change({"current_uri": "http://example.com/track.flac", "state": "PLAYING"})
+    changed = DotMap({"current_uri": "http://example.com/track.flac", "state": "PLAYING"})
     with patch("plex.adapters.asyncio.run_coroutine_threadsafe") as mock_rcts:
         adapter.state_changed_callback(changed, polled_transport=("http://example.com/track.flac", "PLAYING"))
         mock_rcts.call_args[0][0].close()
@@ -402,8 +338,8 @@ async def test_dlna_state_check_ignores_empty_state_and_callback_is_threadsafe()
 
 
 @pytest.mark.asyncio
-async def test_wait_for_event_returns_on_change_and_cleans_up_on_timeout() -> None:
-    adapter = _make_adapter(uuid="dev-wait", state_str="PLAYING", has_queue=True)
+async def test_wait_for_event_returns_on_change_and_cleans_up_on_timeout(make_adapter: AdapterFactory) -> None:
+    adapter = make_adapter(uuid="dev-wait", state_str="PLAYING", has_queue=True)
 
     waiter = asyncio.create_task(adapter.wait_for_event(interesting_fields=["volume"]))
     await asyncio.sleep(0)

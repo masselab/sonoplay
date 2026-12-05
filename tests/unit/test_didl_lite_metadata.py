@@ -1,22 +1,5 @@
-import sys
 from unittest.mock import MagicMock
 import xml.etree.ElementTree as ET
-
-# Prior test modules (test_adapter_stopped_state.py, test_audio_settings.py)
-# stub heavy transitive deps - including dotmap and xmltodict - as bare
-# MagicMock modules and never restore them. Only purge entries that actually
-# look like a leftover stub, so a legitimately real module already imported
-# elsewhere is left alone (consistent with test_audio_settings.py /
-# test_xml_unescape.py).
-for _key in list(sys.modules):
-    if not (_key in ("utils", "dlna", "dlna.dlna_device", "dotmap", "xmltodict", "settings")
-            or _key.startswith(("utils.", "dotmap.", "xmltodict.", "settings."))):
-        continue
-    _mod = sys.modules[_key]
-    if isinstance(_mod, MagicMock) or (
-        hasattr(_mod, "__file__") and _mod.__file__ and "<stub" in str(_mod.__file__)
-    ):
-        del sys.modules[_key]
 
 from dlna.dlna_device import DlnaDeviceService
 from utils import build_didl_lite_metadata, mime_type_for_container
@@ -38,14 +21,7 @@ def test_mime_type_for_unknown_or_missing_container_defaults_to_mpeg():
     assert mime_type_for_container("") == "audio/mpeg"
 
 
-def test_didl_lite_is_not_empty_and_contains_res_with_protocol_info():
-    """The core regression: CurrentURIMetaData must never be blank.
-
-    Samsung (and other strict) renderers reject SetAVTransportURI with a
-    UPnPError SOAP Fault when metadata is empty, because they can't
-    classify the resource. This asserts we always produce a populated
-    DIDL-Lite document with a res element describing the stream type.
-    """
+def test_didl_lite_is_populated_with_protocol_info_so_strict_renderers_accept_it():
     metadata = build_didl_lite_metadata(
         item_id="12345",
         title="Track Title",
@@ -53,7 +29,7 @@ def test_didl_lite_is_not_empty_and_contains_res_with_protocol_info():
         mime_type="audio/mpeg",
         artist="Some Artist",
         album="Some Album",
-        duration_ms=245000,
+        duration_ms=(4 * 60 + 5) * 1000,
     )
     assert metadata
     assert "<DIDL-Lite" in metadata
@@ -61,13 +37,10 @@ def test_didl_lite_is_not_empty_and_contains_res_with_protocol_info():
     assert "<dc:title>Track Title</dc:title>" in metadata
     assert "<upnp:artist>Some Artist</upnp:artist>" in metadata
     assert "<upnp:album>Some Album</upnp:album>" in metadata
-    # 245000ms = 4:05.000
     assert 'duration="0:04:05.000"' in metadata
 
 
-def test_didl_lite_escapes_special_characters_in_metadata():
-    """Titles/artists with XML-significant characters must not break the
-    DIDL-Lite document (or the outer SOAP envelope it gets embedded in)."""
+def test_didl_lite_escapes_special_characters_and_stays_well_formed_xml():
     metadata = build_didl_lite_metadata(
         item_id="1",
         title="Rock & Roll <Live>",
@@ -79,9 +52,6 @@ def test_didl_lite_escapes_special_characters_in_metadata():
     assert "Rock &amp; Roll" in metadata
     assert "AT&amp;T Band" in metadata
 
-    # And the DIDL string itself must be valid, well-formed XML on its own
-    # (this is what a real renderer parses it back into after the outer SOAP
-    # envelope is decoded).
     root = ET.fromstring(metadata)
     ns = {"dc": "http://purl.org/dc/elements/1.1/"}
     title_el = root.find(".//dc:title", ns)
@@ -132,9 +102,7 @@ def test_didl_lite_omits_album_art_uri_when_none_or_empty():
         assert "<upnp:albumArtURI>" not in metadata
 
 
-def test_soap_payload_escapes_current_uri_metadata_with_album_art_uri():
-    """Verify DlnaDeviceService.payload_from_template double-escapes CurrentURIMetaData
-    so the outer SOAP XML is well-formed and round-trips back to valid DIDL-Lite."""
+def test_soap_payload_escapes_current_uri_metadata_so_didl_with_album_art_round_trips():
     art_url = "http://192.168.1.50:32400/library/metadata/10/thumb/1?X-Plex-Token=tok&size=large"
     stream_url = "http://192.168.1.50:32400/library/parts/1/file.flac?X-Plex-Token=tok"
     metadata = build_didl_lite_metadata(

@@ -1,25 +1,5 @@
-import sys
-from unittest.mock import MagicMock
-
-# Prior test modules (test_adapter_stopped_state.py, test_audio_settings.py)
-# stub heavy transitive deps - including dotmap, xmltodict, settings, plex.*
-# and dlna.* - as bare MagicMock modules and never restore them. Only purge
-# entries that actually look like a leftover stub, so a legitimately real
-# module already imported elsewhere (e.g. plex.adapters, loaded for real by
-# test_adapter_stopped_state.py against the real "plex" package path) is left
-# alone rather than needlessly reimported (consistent with
-# test_audio_settings.py / test_xml_unescape.py).
-for _key in list(sys.modules):
-    if not (_key in ("utils", "plex", "dotmap", "xmltodict", "settings")
-            or _key.startswith(("utils.", "plex.", "dotmap.", "xmltodict.", "settings."))):
-        continue
-    _mod = sys.modules[_key]
-    if isinstance(_mod, MagicMock) or (
-        hasattr(_mod, "__file__") and _mod.__file__ and "<stub" in str(_mod.__file__)
-    ):
-        del sys.modules[_key]
-
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 import xml.etree.ElementTree as ET
 
 from dotmap import DotMap
@@ -30,8 +10,7 @@ from plex.play_queue import PlayQueue
 
 
 @pytest.fixture(autouse=True)
-def _clean_settings(monkeypatch):
-    """Ensure play_queue.settings is not a leftover MagicMock from another test file."""
+def _without_pms_address_override(monkeypatch):
     monkeypatch.setattr(play_queue_mod, "settings", SimpleNamespace(pms_address=None))
 
 
@@ -79,14 +58,10 @@ def test_metadata_for_direct_play_track_uses_container_mime_type():
     assert "<upnp:album>My Album</upnp:album>" in metadata
 
 
-def test_metadata_for_transcoded_track_always_uses_mpeg():
-    """Transcoded tracks are always served as audio/mpeg by Plex's universal
-    transcode endpoint (see build_transcode_url), regardless of the source
-    container - metadata must reflect the actual bytes on the wire, not the
-    original file format."""
+def test_metadata_for_transcoded_flac_uses_mpeg_served_by_universal_transcoder():
     queue = _make_queue()
-    track = _track()  # source is flac
-    metadata = queue.metadata_for_track(track, "http://host/transcode.mp3", force_transcode=True)
+    flac_track = _track()
+    metadata = queue.metadata_for_track(flac_track, "http://host/transcode.mp3", force_transcode=True)
     assert 'protocolInfo="http-get:*:audio/mpeg:*"' in metadata
 
 
@@ -97,10 +72,7 @@ def test_metadata_for_track_missing_title_has_fallback():
     assert "<dc:title>Unknown Title</dc:title>" in metadata
 
 
-def test_metadata_for_track_is_never_empty():
-    """Core regression for issue #10: CurrentURIMetaData must never come
-    back as an empty/falsy string, which is what triggered Samsung's
-    SetAVTransportURI SOAP Fault rejection."""
+def test_metadata_for_track_is_never_blank_so_samsung_accepts_set_av_transport_uri():
     queue = _make_queue()
     track = _track()
     metadata = queue.metadata_for_track(track, "http://host/stream.mp3", force_transcode=False)
@@ -118,7 +90,6 @@ def _extract_album_art_uri(metadata: str) -> str | None:
 def test_metadata_album_art_priority_order():
     queue = _make_queue(plex_lib=_make_plex_lib())
 
-    # 1. thumb takes precedence over all others
     track = _track(
         thumb="/library/metadata/1/thumb/10",
         parentThumb="/library/metadata/2/thumb/20",
@@ -129,7 +100,6 @@ def test_metadata_album_art_priority_order():
         "http://192.168.1.50:32400/library/metadata/1/thumb/10?X-Plex-Token=secret-token"
     )
 
-    # 2. parentThumb when thumb is absent
     track = _track(
         parentThumb="/library/metadata/2/thumb/20",
         grandparentThumb="/library/metadata/3/thumb/30",
@@ -139,7 +109,6 @@ def test_metadata_album_art_priority_order():
         "http://192.168.1.50:32400/library/metadata/2/thumb/20?X-Plex-Token=secret-token"
     )
 
-    # 3. grandparentThumb when thumb and parentThumb are absent
     track = _track(
         grandparentThumb="/library/metadata/3/thumb/30",
         art="/library/metadata/3/art/40",
@@ -148,7 +117,6 @@ def test_metadata_album_art_priority_order():
         "http://192.168.1.50:32400/library/metadata/3/thumb/30?X-Plex-Token=secret-token"
     )
 
-    # 4. art as final fallback
     track = _track(art="/library/metadata/3/art/40")
     assert _extract_album_art_uri(queue.metadata_for_track(track, "http://host/s.flac")) == (
         "http://192.168.1.50:32400/library/metadata/3/art/40?X-Plex-Token=secret-token"
@@ -167,17 +135,14 @@ def test_metadata_album_art_uses_absolute_url_as_is():
 
 
 def test_metadata_album_art_omitted_when_missing_or_incomplete_plex_lib():
-    # No artwork fields on track
     queue = _make_queue(plex_lib=_make_plex_lib())
     assert "<upnp:albumArtURI>" not in queue.metadata_for_track(_track(), "http://host/s.flac")
 
-    # plex_lib is None
     queue_no_lib = _make_queue(plex_lib=None)
     assert "<upnp:albumArtURI>" not in queue_no_lib.metadata_for_track(
         _track(thumb="/library/metadata/1/thumb/10"), "http://host/s.flac"
     )
 
-    # plex_lib missing protocol or address
     for incomplete in (
         _make_plex_lib(protocol="", address="192.168.1.50"),
         _make_plex_lib(protocol="http", address=""),

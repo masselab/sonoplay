@@ -1,16 +1,3 @@
-import sys
-from unittest.mock import MagicMock
-
-# If a prior test stubbed 'utils' as a MagicMock, remove it so we can
-# import the real package.
-for _key in list(sys.modules):
-    if _key == "utils" or _key.startswith("utils."):
-        _mod = sys.modules[_key]
-        if isinstance(_mod, MagicMock) or (
-            hasattr(_mod, "__file__") and _mod.__file__ and "<stub" in str(_mod.__file__)
-        ):
-            del sys.modules[_key]
-
 from utils import unescape_xml
 
 

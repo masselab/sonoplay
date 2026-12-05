@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Awaitable, Callable
+from functools import partial
 import logging
 import socket
 import time
@@ -49,66 +50,67 @@ def guess_local_ip() -> str:
         return "0.0.0.0"
 
 
-def get_protocol(discover: "DlnaDiscover") -> type[asyncio.DatagramProtocol]:
+class SsdpDiscoveryProtocol(asyncio.DatagramProtocol):
 
-    class DlnaProtocol(asyncio.DatagramProtocol):
+    def __init__(self, discover: "DlnaDiscover") -> None:
+        self._discover = discover
+        self.transport: DatagramTransportLike | None = None
+        self._discover.protocol = self
+        self.is_connected: bool = False
 
-        def __init__(self) -> None:
-            self.transport: DatagramTransportLike | None = None
-            discover.protocol = self
-            self.is_connected: bool = False
+    @override
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        if not isinstance(transport, DatagramTransportLike):
+            raise TypeError(f"Expected datagram transport, got {type(transport).__name__}")
+        self.transport = transport
+        self.is_connected = True
+        logger.info("dlna discover connected")
+        asyncio.create_task(self.send_loop())
 
-        @override
-        def connection_made(self, transport: asyncio.BaseTransport) -> None:
-            if not isinstance(transport, DatagramTransportLike):
-                raise TypeError(f"Expected datagram transport, got {type(transport).__name__}")
-            self.transport = transport
-            self.is_connected = True
-            logger.info("dlna discover connected")
-            asyncio.create_task(self.send_loop())
+    async def send_loop(self) -> None:
+        while self.is_connected and self.transport is not None:
+            for st in SSDP_SEARCH_TARGETS:
+                msg = build_msearch(st)
+                self.transport.sendto(msg.encode("UTF-8"),
+                                      (SSDP_BROADCAST_ADDR, SSDP_BROADCAST_PORT))
+                await asyncio.sleep(0)
+            await asyncio.sleep(SEND_INTERVAL_SECS)
 
-        async def send_loop(self) -> None:
-            while self.is_connected and self.transport is not None:
-                for st in SSDP_SEARCH_TARGETS:
-                    msg = build_msearch(st)
-                    self.transport.sendto(msg.encode("UTF-8"),
-                                          (SSDP_BROADCAST_ADDR, SSDP_BROADCAST_PORT))
-                    await asyncio.sleep(0)
-                await asyncio.sleep(SEND_INTERVAL_SECS)
+    @override
+    def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
+        try:
+            info = [a.split(":", 1)
+                    for a in data.decode("UTF-8").split("\r\n")[1:]]
+            device = dict([(a[0].strip().lower(), a[1].strip())
+                           for a in info if len(a) >= 2])
+        except (UnicodeDecodeError, ValueError) as e:
+            logger.debug("SSDP parse error from %s: %s", addr, e)
+            return
+        location = device.get('location')
+        if not location:
+            return
+        asyncio.create_task(self._discover.on_new_device(location))
 
-        @override
-        def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
-            try:
-                info = [a.split(":", 1)
-                        for a in data.decode("UTF-8").split("\r\n")[1:]]
-                device = dict([(a[0].strip().lower(), a[1].strip())
-                               for a in info if len(a) >= 2])
-            except (UnicodeDecodeError, ValueError) as e:
-                logger.debug("SSDP parse error from %s: %s", addr, e)
-                return
-            location = device.get('location')
-            if not location:
-                return
-            asyncio.create_task(discover.on_new_device(location))
+    @override
+    def error_received(self, exc: Exception) -> None:
+        logger.error("Error received: %s", exc)
 
-        @override
-        def error_received(self, exc: Exception) -> None:
-            logger.error("Error received: %s", exc)
+    @override
+    def connection_lost(self, exc: Exception | None) -> None:
+        logger.warning("Socket closed, stop the event loop")
+        self.is_connected = False
+        self.transport = None
 
-        @override
-        def connection_lost(self, exc: Exception | None) -> None:
-            logger.warning("Socket closed, stop the event loop")
-            self.is_connected = False
-            self.transport = None
 
-    return DlnaProtocol
+def get_protocol(discover: "DlnaDiscover") -> Callable[[], SsdpDiscoveryProtocol]:
+    return partial(SsdpDiscoveryProtocol, discover)
 
 
 class DlnaDiscover:
 
     def __init__(self, new_device_callback: Callable[[str], Awaitable[None]]) -> None:
         self.new_device_callback = new_device_callback
-        self.protocol: asyncio.DatagramProtocol | None = None
+        self.protocol: SsdpDiscoveryProtocol | None = None
         self.socket: socket.socket | None = None
         self._pending_locations: set[str] = set()
         self._recently_seen_locations: dict[str, float] = {}

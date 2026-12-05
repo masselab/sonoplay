@@ -71,10 +71,6 @@ select = [
     "TID251",  # banned APIs (Any, cast)
 ]
 
-[tool.ruff.lint.per-file-ignores]
-# Tests stub sys.modules before importing the code under test.
-"tests/**" = ["ANN401", "TID251", "E402"]
-
 [tool.ruff.lint.isort]
 force-sort-within-sections = true
 known-first-party = ["dlna", "logging_config", "plex", "settings", "src", "utils", "version"]

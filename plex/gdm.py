@@ -1,4 +1,6 @@
 import asyncio
+from collections.abc import Callable
+from functools import partial
 import logging
 import socket
 from typing import override
@@ -13,48 +15,49 @@ GDM_MULTICAST_PORT = 32413
 GDM_PORT = 32412
 
 
-def get_protocol(gdm: "PlexGDM") -> type[asyncio.DatagramProtocol]:
+class GdmClientProtocol(asyncio.DatagramProtocol):
 
-    class ClientProtocol(asyncio.DatagramProtocol):
+    def __init__(self, gdm: "PlexGDM") -> None:
+        self._gdm = gdm
+        self.transport: DatagramTransportLike | None = None
+        self._gdm.protocol = self
+        self.is_connected = False
 
-        def __init__(self) -> None:
-            self.transport: DatagramTransportLike | None = None
-            gdm.protocol = self
-            self.is_connected = False
+    @override
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        if not isinstance(transport, DatagramTransportLike):
+            raise TypeError(f"Expected datagram transport, got {type(transport).__name__}")
+        self.transport = transport
+        self.is_connected = True
+        self.transport.sendto(f"HELLO * HTTP/1.0\n{self._gdm.client_data}".encode(),
+                              (GDM_MULTICAST_ADDR, GDM_MULTICAST_PORT))
 
-        @override
-        def connection_made(self, transport: asyncio.BaseTransport) -> None:
-            if not isinstance(transport, DatagramTransportLike):
-                raise TypeError(f"Expected datagram transport, got {type(transport).__name__}")
-            self.transport = transport
-            self.is_connected = True
-            self.transport.sendto(f"HELLO * HTTP/1.0\n{gdm.client_data}".encode(),
-                                  (GDM_MULTICAST_ADDR, GDM_MULTICAST_PORT))
+    @override
+    def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
+        if data.decode("utf8").startswith("M-SEARCH * HTTP/1."):
+            if addr[0] == "127.0.0.1":
+                return
+            if self.transport is None:
+                return
+            try:
+                msg = f"HTTP/1.0 200 OK\n{self._gdm.client_data}"
+                self.transport.sendto(msg.encode('utf8'), addr)
+            except Exception as e:
+                logger.warning("unable to send client message: %s", e)
 
-        @override
-        def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
-            if data.decode("utf8").startswith("M-SEARCH * HTTP/1."):
-                if addr[0] == "127.0.0.1":
-                    return
-                if self.transport is None:
-                    return
-                try:
-                    msg = f"HTTP/1.0 200 OK\n{gdm.client_data}"
-                    self.transport.sendto(msg.encode('utf8'), addr)
-                except Exception as e:
-                    logger.warning("unable to send client message: %s", e)
+    @override
+    def error_received(self, exc: Exception) -> None:
+        logger.error("Error received: %s", exc)
 
-        @override
-        def error_received(self, exc: Exception) -> None:
-            logger.error("Error received: %s", exc)
+    @override
+    def connection_lost(self, exc: Exception | None) -> None:
+        logger.warning("Socket closed, stop the event loop")
+        self.is_connected = False
+        self.transport = None
 
-        @override
-        def connection_lost(self, exc: Exception | None) -> None:
-            logger.warning("Socket closed, stop the event loop")
-            self.is_connected = False
-            self.transport = None
 
-    return ClientProtocol
+def get_protocol(gdm: "PlexGDM") -> Callable[[], GdmClientProtocol]:
+    return partial(GdmClientProtocol, gdm)
 
 
 class PlexGDM:
@@ -62,7 +65,7 @@ class PlexGDM:
     def __init__(self, device: PlexDeviceLike) -> None:
         self.server_port = settings.http_port
         self.socket: socket.socket | None = None
-        self.protocol: asyncio.DatagramProtocol | None = None
+        self.protocol: GdmClientProtocol | None = None
         self.device = device
 
     @property

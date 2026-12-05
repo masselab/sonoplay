@@ -1163,7 +1163,7 @@ class PlexDlnaAdapter:
 
     async def wait_for_event(
         self,
-        timeout: float | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109  (long-poll: a timeout is a normal outcome, not an error)
         interesting_fields: list[str] | None = None,
     ) -> None:
         self.state.touch_access_time()

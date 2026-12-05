@@ -8,9 +8,8 @@ import aiohttp
 
 logger = logging.getLogger(__name__)
 
-from dlna import devices, get_device_by_uuid, list_virtual_devices
-from dlna.dlna_device import DlnaDevice
-from dlna.virtual.devices import VirtualDlnaDevice
+from dlna.dlna_device import DlnaDevice, devices, get_device_by_uuid
+from dlna.virtual.devices import VirtualDlnaDevice, list_virtual_devices
 from plex.adapters import AdapterStateDict, adapter_by_device, adapters
 from settings import settings
 from utils import g, pms_header, subscriber_send_headers

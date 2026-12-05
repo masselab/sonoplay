@@ -295,7 +295,6 @@ class DlnaDeviceService:
                     payload_data[arg_name] = DEFAULT_ACTION_DATA[arg_name]
         payload = self.payload_from_template(action, payload_data)
 
-        last_exception = None
         for attempt in range(1, MAX_RETRIES + 1):
             try:
                 async with client.post(
@@ -339,7 +338,6 @@ class DlnaDeviceService:
                     self._last_errors.pop(action, None)
                     return info.Envelope.Body.get(f"{action}Response")
             except (ClientConnectionError, asyncio.TimeoutError) as e:
-                last_exception = e
                 if attempt < MAX_RETRIES:
                     logger.debug("dlna %s %s %s (attempt %d/%d), retrying: %s",
                                 self.device.name, action,
@@ -757,7 +755,7 @@ class DlnaDevice:
                     break
             else:
                 return
-        from plex.adapters import adapters, remove_adapter
+        from plex.adapters import adapters
         from plex.subscribe import sub_man
         self.stop_subscribe()
         adapter = adapters.get(self.uuid)
@@ -803,7 +801,7 @@ async def get_device_by_uuid(uuid: str) -> "DlnaDevice | VirtualDlnaDevice | Non
 
     # Fallback to virtual devices
     try:
-        from dlna.virtual import get_virtual_device_by_uuid
+        from dlna.virtual.devices import get_virtual_device_by_uuid
 
         virtual_device = await get_virtual_device_by_uuid(uuid)
         if virtual_device is not None:

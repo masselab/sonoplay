@@ -445,10 +445,10 @@ class VirtualDlnaDevice:
                 adapter.attach_virtual_controller(self)
                 self._attached_adapters[adapter.dlna.uuid] = adapter
         # Detach adapters that are no longer active members
-        for uuid, adapter in list(self._attached_adapters.items()):
-            if uuid not in active_ids:
+        for member_uuid, adapter in list(self._attached_adapters.items()):
+            if member_uuid not in active_ids:
                 adapter.detach_virtual_controller(self)
-                self._attached_adapters.pop(uuid, None)
+                self._attached_adapters.pop(member_uuid, None)
 
     def _release_all_control(self):
         for adapter in list(self._attached_adapters.values()):

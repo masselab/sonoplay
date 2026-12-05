@@ -1,6 +1,5 @@
 import sys
 import types
-import pytest
 from unittest.mock import MagicMock
 
 # Stub out heavy transitive dependencies so we can import settings.datastore

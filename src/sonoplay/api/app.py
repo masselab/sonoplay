@@ -1,5 +1,3 @@
-"""FastAPI application factory for Sonoplay."""
-
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -9,18 +7,12 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-# Resolve paths relative to project root (where templates/ and static/ live)
 PROJECT_ROOT = Path(__file__).parent.parent.parent.parent
 TEMPLATES_DIR = PROJECT_ROOT / "templates"
 STATIC_DIR = PROJECT_ROOT / "static"
 
 
 def create_app() -> FastAPI:
-    """Create and configure the FastAPI application.
-
-    Returns:
-        Configured FastAPI instance with routes and middleware
-    """
     from sonoplay.api.routes.health import router as health_router
     from sonoplay.api.routes.health import set_startup_time
 
@@ -44,5 +36,4 @@ def create_app() -> FastAPI:
     return app
 
 
-# Templates instance for use by route handlers
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR)) if TEMPLATES_DIR.exists() else None

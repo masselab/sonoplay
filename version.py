@@ -1,5 +1,3 @@
-"""Version and startup banner for SonoPlay."""
-
 VERSION = "1.2.5"
 LICENSE = "GPL-3.0"
 PRODUCT = "SonoPlay"

@@ -562,7 +562,7 @@ class VirtualDlnaDevice:
                 raise last_exception
         finally:
             # Always restore the previous flag value after commands complete
-            for adapter, previous in zip(member_adapters, previous_flags):
+            for adapter, previous in zip(member_adapters, previous_flags, strict=True):
                 adapter._controlled_by_virtual_device = previous
         return first_success
 
@@ -620,7 +620,7 @@ class VirtualDlnaDevice:
 
         # Identify members that appear to be actively playing on their own.
         handoff_adapters = []
-        for device, adapter in zip(resolved, member_adapters):
+        for device, adapter in zip(resolved, member_adapters, strict=True):
             state_value = getattr(adapter.state, "state", None)
             stats = adapter.stats_snapshot()
             is_playing = (state_value == "PLAYING") or (stats.get("status") == "playing")
@@ -725,7 +725,7 @@ class VirtualDlnaDevice:
                     raise result
         finally:
             # Always clear the flag after commands complete
-            for adapter, previous in zip(member_adapters, previous_flags):
+            for adapter, previous in zip(member_adapters, previous_flags, strict=True):
                 adapter._controlled_by_virtual_device = previous
         return True
 

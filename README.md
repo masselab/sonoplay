@@ -146,5 +146,5 @@ Originally forked from plexdlnaplayer by songchenwen.
 
 ## License
 
-GPL-3.0-or-later. See LICENSE.
+GPL-3.0-or-later. See LICENSE and NOTICE.
 

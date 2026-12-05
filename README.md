@@ -106,6 +106,10 @@ The same setting helps with older renderers that can't play HTTPS streams. Some 
 - Plex Pass for Plexamp
 - DLNA/UPnP MediaRenderer-compatible targets
 
+## Security
+
+SonoPlay is meant to run on a trusted home network. Its HTTP API does not enforce CORS: it is expected to sit behind NAT or a firewall, DLNA renderers need direct LAN access anyway, and Plex authentication is the main security boundary. Before exposing it to an untrusted network, add CORS middleware or put it behind a reverse proxy that enforces a CORS policy.
+
 ## Supported Devices
 
 Any standards-compliant DLNA/UPnP renderer, including common Sonos, Yamaha, KEF, Denon/Marantz, Oppo, and smart TV implementations.

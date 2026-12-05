@@ -21,7 +21,8 @@ def create_app() -> FastAPI:
     Returns:
         Configured FastAPI instance with routes and middleware
     """
-    from sonoplay.api.routes.health import router as health_router, set_startup_time
+    from sonoplay.api.routes.health import router as health_router
+    from sonoplay.api.routes.health import set_startup_time
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:

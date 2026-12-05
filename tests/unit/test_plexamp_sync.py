@@ -59,10 +59,10 @@ def _load_real_modules() -> tuple[
             if mod_name == "plex" or mod_name.startswith("plex."):
                 sys.modules.pop(mod_name, None)
 
-    from plex.plexserver import timeline_poll
     from dlna.dlna_device import DlnaDevice
     import dlna.quirks  # noqa: F401
     from plex.adapters import DlnaState, PlexDlnaAdapter, adapters
+    from plex.plexserver import timeline_poll
     from plex.subscribe import TIMELINE_STOPPED, SubscribeManager
 
     return DlnaDevice, DlnaState, PlexDlnaAdapter, adapters, timeline_poll, TIMELINE_STOPPED, SubscribeManager

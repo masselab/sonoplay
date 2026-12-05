@@ -19,12 +19,12 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
+import asyncio
 from collections import OrderedDict
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from html import escape as xml_escape
-import asyncio
 import logging
 import time
 from typing import NoReturn, NotRequired, TypedDict
@@ -64,7 +64,6 @@ from settings import settings
 from settings.datastore import JsonObject
 from utils import g, plex_server_response_headers, require_valid_uuid, timeline_poll_headers, xml2dict
 from version import VERSION
-
 
 # Security note: This application assumes deployment on a trusted LAN.
 # CORS is not enforced because:

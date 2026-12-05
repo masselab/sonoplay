@@ -11,8 +11,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 if TYPE_CHECKING:
-    from dlna.dlna_device import DlnaDevice
     from dotmap import DotMap
+
+    from dlna.dlna_device import DlnaDevice
     from plex.adapters import DlnaState, PlexDlnaAdapter
     from plex.subscribe import SubscribeManager
 
@@ -62,6 +63,7 @@ def _load_real_modules() -> _Modules:
                 sys.modules.pop(mod_name, None)
 
     from dotmap import DotMap
+
     from dlna.dlna_device import DlnaDevice
     import dlna.quirks  # noqa: F401
     from plex.adapters import DlnaState, PlexDlnaAdapter, adapters

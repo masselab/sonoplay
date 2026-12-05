@@ -25,7 +25,7 @@ import logging
 import os
 from pathlib import Path
 import threading
-from typing import ClassVar, TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from pydantic import PrivateAttr
 from pydantic_settings import BaseSettings
@@ -288,6 +288,7 @@ from settings.datastore import (  # noqa: E402
     JsonValue,
     OnboardingStateDict,
 )
+
 datastore = JSONDataStore(settings)
 object.__setattr__(settings, "datastore", datastore)
 

@@ -29,7 +29,7 @@ import math
 import random
 from threading import Thread, current_thread
 import time
-from typing import Optional, Protocol, TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING, Optional, Protocol, TypedDict
 import weakref
 
 import aiohttp

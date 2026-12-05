@@ -3,7 +3,7 @@ import math
 from typing import TYPE_CHECKING, TypedDict
 
 from dotmap import DotMap
-from starlette.datastructures import QueryParams, URL
+from starlette.datastructures import URL, QueryParams
 
 if TYPE_CHECKING:
     from plex.adapters import PlexLib

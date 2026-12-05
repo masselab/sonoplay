@@ -7,8 +7,9 @@ than the DlnaState object itself.
 
 import sys
 import types
-import pytest
 from unittest.mock import MagicMock
+
+import pytest
 
 # ---------------------------------------------------------------------------
 # Stub out heavy transitive dependencies so we can import plex.adapters

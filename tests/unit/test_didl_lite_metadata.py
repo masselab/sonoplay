@@ -1,6 +1,6 @@
 import sys
-import xml.etree.ElementTree as ET
 from unittest.mock import MagicMock
+import xml.etree.ElementTree as ET
 
 # Prior test modules (test_adapter_stopped_state.py, test_audio_settings.py)
 # stub heavy transitive deps - including dotmap and xmltodict - as bare

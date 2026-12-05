@@ -1,10 +1,10 @@
 """FastAPI application and route handlers."""
 
 from .models import (
+    AudioSettingsUpdate,
+    OnboardingStateUpdate,
     VirtualDeviceCreatePayload,
     VirtualDeviceUpdatePayload,
-    OnboardingStateUpdate,
-    AudioSettingsUpdate,
 )
 
 __all__ = [

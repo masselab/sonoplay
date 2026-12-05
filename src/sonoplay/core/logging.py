@@ -6,7 +6,6 @@ import sys
 
 from typing_extensions import override
 
-
 _LEVELS = {
     "DEBUG": logging.DEBUG,
     "INFO": logging.INFO,

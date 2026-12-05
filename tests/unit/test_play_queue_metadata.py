@@ -19,11 +19,12 @@ for _key in list(sys.modules):
     ):
         del sys.modules[_key]
 
-import xml.etree.ElementTree as ET
 from types import SimpleNamespace
+import xml.etree.ElementTree as ET
 
-import pytest
 from dotmap import DotMap
+import pytest
+
 import plex.play_queue as play_queue_mod
 from plex.play_queue import PlayQueue
 

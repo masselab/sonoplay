@@ -17,8 +17,10 @@ for _key in list(sys.modules):
     ):
         del sys.modules[_key]
 
-from dlna.discover import DlnaDiscover, get_protocol as get_dlna_protocol
-from plex.gdm import GDM_MULTICAST_ADDR, GDM_MULTICAST_PORT, PlexGDM, get_protocol as get_gdm_protocol
+from dlna.discover import DlnaDiscover
+from dlna.discover import get_protocol as get_dlna_protocol
+from plex.gdm import GDM_MULTICAST_ADDR, GDM_MULTICAST_PORT, PlexGDM
+from plex.gdm import get_protocol as get_gdm_protocol
 
 
 class _DuckTypedUDPTransport:

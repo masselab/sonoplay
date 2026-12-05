@@ -36,18 +36,18 @@ from dotmap import DotMap
 if TYPE_CHECKING:
     from dlna.virtual.devices import VirtualDlnaDevice
 
-from plex.adapters import remove_adapter
-from utils import (
-    xml2dict,
-    escape_bare_ampersands,
-    UPNP_RC_SERVICE_TYPE,
-    UPNP_AVT_SERVICE_TYPE,
-    g,
-    extract_value,
-    XmlValue,
-)
 from dlna.discover import guess_local_ip
+from plex.adapters import remove_adapter
 from settings import settings
+from utils import (
+    UPNP_AVT_SERVICE_TYPE,
+    UPNP_RC_SERVICE_TYPE,
+    XmlValue,
+    escape_bare_ampersands,
+    extract_value,
+    g,
+    xml2dict,
+)
 
 logger = logging.getLogger(__name__)
 

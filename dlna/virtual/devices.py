@@ -11,13 +11,13 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-import json
-import logging
-import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import json
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, NotRequired, TypedDict
+import uuid
 
 import aiohttp
 from dotmap import DotMap
@@ -678,8 +678,8 @@ class VirtualDlnaDevice:
         return await self._fan_out("Seek", lambda device: device.Seek(position, client=client))
 
     async def SetVolume(self, volume_value: int, client: aiohttp.ClientSession | None = None) -> bool:
-        from plex.adapters import adapter_by_device  # local import to avoid cycle
         from dlna.virtual.volume import map_volume_to_device
+        from plex.adapters import adapter_by_device  # local import to avoid cycle
 
         resolved, _ = await self._resolve_members()
         active_devices = self._filter_active_devices(resolved)
@@ -1019,8 +1019,8 @@ class VirtualDlnaDevice:
         return details
 
     async def summary(self) -> VirtualDeviceSummaryDict:
-        from plex.adapters import adapter_by_device
         from plex import pin_login
+        from plex.adapters import adapter_by_device
 
         resolved, missing = await self._resolve_members()
         details = await self.member_details()
@@ -1160,7 +1160,8 @@ _virtual_gdm_sessions: dict[str, "PlexGDM"] = {}
 
 async def _ensure_virtual_runtime(device: VirtualDlnaDevice) -> None:
     """Ensure adapter and discovery advertisement exist for a virtual device."""
-    from plex.adapters import adapters as adapter_registry, adapter_by_device
+    from plex.adapters import adapter_by_device
+    from plex.adapters import adapters as adapter_registry
     from plex.gdm import PlexGDM
 
     adapter = adapter_registry.get(device.uuid)
@@ -1185,7 +1186,8 @@ async def _ensure_virtual_runtime(device: VirtualDlnaDevice) -> None:
 
 async def _stop_virtual_runtime(uuid_value: str, device: VirtualDlnaDevice | None = None) -> None:
     """Tear down adapter and discovery advertisement for a virtual device."""
-    from plex.adapters import adapters as adapter_registry, remove_adapter
+    from plex.adapters import adapters as adapter_registry
+    from plex.adapters import remove_adapter
     from plex.subscribe import sub_man
 
     adapter = adapter_registry.get(uuid_value)

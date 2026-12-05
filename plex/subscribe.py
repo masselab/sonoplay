@@ -60,14 +60,14 @@ class SubscribeManager:
 
     def cleanup_stale_subscribers(self) -> int:
         """Remove subscribers that haven't been seen within TTL.
-        
+
         Returns:
             Number of subscribers removed.
         """
         now = datetime.now(timezone.utc)
         ttl = timedelta(seconds=self.subscriber_ttl_seconds)
         removed_count = 0
-        
+
         for target_uuid in list(self.subscribers.keys()):
             subs = self.subscribers.get(target_uuid, [])
             stale = []
@@ -75,16 +75,16 @@ class SubscribeManager:
                 last_seen = getattr(sub, 'last_seen', None)
                 if last_seen is None or (now - last_seen) > ttl:
                     stale.append(sub)
-            
+
             for sub in stale:
                 subs.remove(sub)
                 removed_count += 1
-            
+
             # Clean up empty lists
             if len(subs) == 0:
                 del self.subscribers[target_uuid]
                 self._stop_idle_dlna_subscription(target_uuid)
-        
+
         return removed_count
 
     def _stop_idle_dlna_subscription(
@@ -112,7 +112,7 @@ class SubscribeManager:
     async def start_cleanup_task(self) -> None:
         """Start background task to periodically clean stale subscribers."""
         self._cleanup_task = asyncio.create_task(self._cleanup_loop())
-    
+
     async def stop_cleanup_task(self) -> None:
         """Stop the background cleanup task."""
         if hasattr(self, '_cleanup_task') and self._cleanup_task:
@@ -121,7 +121,7 @@ class SubscribeManager:
                 await self._cleanup_task
             except asyncio.CancelledError:
                 pass
-    
+
     async def _cleanup_loop(self) -> None:
         """Background loop that periodically cleans stale subscribers."""
         while self.running:

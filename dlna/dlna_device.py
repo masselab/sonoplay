@@ -92,7 +92,7 @@ _ILLEGAL_XML_CHARS_RE = re.compile(
 
 def sanitize_soap_response(xml: str) -> str:
     """Fix known SOAP/XML quirks from non-compliant devices.
-    
+
     Known issues (sources):
     1. Windows UPnP: HTTP headers prepended to XML body (jupnp)
     2. Sonos/Various: Illegal XML 1.0 control characters (SoCo)
@@ -101,25 +101,25 @@ def sanitize_soap_response(xml: str) -> str:
     5. Belkin WeMo: Non-standard urn:Belkin namespace (jupnp)
     6. Various: Garbage characters after closing tag (jupnp)
     7. Yamaha: Unescaped '&' in URLs (TrackURI in GetPositionInfo)
-    
+
     Future quirks should be added here as discovered.
     """
     if not xml:
         return xml
-    
+
     # 1. Remove leading HTTP garbage before XML declaration (Windows UPnP)
     xml_start = xml.find('<?xml')
     if xml_start > 0:
         xml = xml[xml_start:]
-    
+
     # 2. Remove illegal XML 1.0 control characters (Sonos, various devices)
     xml = _ILLEGAL_XML_CHARS_RE.sub('', xml)
-    
+
     # 3. Fix Oppo malformed namespace prefix (order matters - do xmlns first)
     xml = xml.replace('xmlns:&=', 'xmlns:s=')
     xml = xml.replace('<&', '<s:')
     xml = xml.replace('</&', '</s:')
-    
+
     # 4. Add missing dlna: namespace declaration (jupnp, various devices)
     # Only add if dlna: prefix is used but xmlns:dlna is not declared
     if 'dlna:' in xml and 'xmlns:dlna' not in xml:
@@ -130,10 +130,10 @@ def sanitize_soap_response(xml: str) -> str:
             xml,
             count=1
         )
-    
+
     # 5. Fix Belkin WeMo non-standard namespace (jupnp)
     xml = xml.replace('urn:Belkin:device-1-0', 'urn:schemas-upnp-org:device-1-0')
-    
+
     # 6. Remove trailing garbage after closing tags (jupnp)
     for closing_tag in ['</s:Envelope>', '</root>']:
         idx = xml.find(closing_tag)
@@ -142,7 +142,7 @@ def sanitize_soap_response(xml: str) -> str:
             if end_idx < len(xml):
                 xml = xml[:end_idx]
             break
-    
+
     # 7. Escape bare '&' left unescaped by the device (Yamaha TrackURI).
     #    Runs after step 3 so the Oppo '<&' prefix is already fixed.
     xml = escape_bare_ampersands(xml)
@@ -210,21 +210,21 @@ class DlnaDeviceService:
 
     def _try_parse_soap_fault(self, response_text: str, action: str) -> str | None:
         """Try to parse HTTP 500 response as a SOAP Fault.
-        
+
         Per UPnP spec, SOAP Faults are delivered via HTTP 500. If the response
         is a valid SOAP Fault, we should NOT retry - it's a proper error response.
-        
+
         Returns:
             'handled' if a SOAP Fault was successfully parsed (caller should return None)
             None if the response couldn't be parsed as a SOAP Fault (caller should retry)
         """
         if not response_text or not response_text.strip():
             return None  # Empty body - retry
-        
+
         try:
             sanitized = sanitize_soap_response(response_text)
             info = xml2dict(sanitized)
-            
+
             # Check for SOAP Fault structure
             fault = info.Envelope.Body.Fault
             if fault:
@@ -232,7 +232,7 @@ class DlnaDeviceService:
                 error_code = fault.detail.UPnPError.get('errorCode')
                 error_desc = fault.detail.UPnPError.get('errorDescription')
                 faultstring = fault.get('faultstring')
-                
+
                 if error_desc or error_code:
                     message = f"UPnP error {error_code}: {error_desc}"
                 elif faultstring:
@@ -246,13 +246,13 @@ class DlnaDeviceService:
                 self._last_errors[action] = message
                 logger.log(logging.DEBUG if repeated else logging.WARNING,
                            "dlna %s %s %s", self.device.name, action, message)
-                
+
                 return 'handled'  # Valid SOAP Fault - don't retry
         except Exception as e:
             # Couldn't parse as SOAP Fault - treat as transient error, will retry
-            logger.debug("dlna %s %s HTTP 500 not parseable as SOAP Fault: %s", 
+            logger.debug("dlna %s %s HTTP 500 not parseable as SOAP Fault: %s",
                         self.device.name, action, str(e))
-        
+
         return None  # Not a valid SOAP Fault - retry
 
     async def control(
@@ -319,19 +319,19 @@ class DlnaDeviceService:
                     if not response.ok:
                         raise Exception(f"service {self.control_url} {action} {response.status} {await response.text()}")
                     self.device.repeat_error_count = 0
-                    
+
                     # Get response, sanitize for device quirks, parse defensively
                     response_text = await response.text()
                     sanitized = sanitize_soap_response(response_text)
                     if sanitized != response_text:
                         logger.debug("dlna %s %s sanitized malformed XML response", self.device.name, action)
-                    
+
                     try:
                         info = xml2dict(sanitized)
                     except Exception as parse_error:
                         logger.warning("dlna %s %s XML parse error: %s", self.device.name, action, str(parse_error))
                         return None
-                    
+
                     error = info.Envelope.Body.Fault.detail.UPnPError.get('errorDescription')
                     if error is not None:
                         logger.warning("dlna device control request error: %s", info.toDict())
@@ -341,7 +341,7 @@ class DlnaDeviceService:
             except (ClientConnectionError, asyncio.TimeoutError) as e:
                 last_exception = e
                 if attempt < MAX_RETRIES:
-                    logger.debug("dlna %s %s %s (attempt %d/%d), retrying: %s", 
+                    logger.debug("dlna %s %s %s (attempt %d/%d), retrying: %s",
                                 self.device.name, action,
                                 "timeout" if isinstance(e, asyncio.TimeoutError) else "connection error",
                                 attempt, MAX_RETRIES, str(e))
@@ -621,17 +621,17 @@ class DlnaDevice:
 
     async def wait_for_can_play(self, client: aiohttp.ClientSession | None = None, max_wait: float = 5.0) -> bool:
         """Wait until device can accept Play command.
-        
+
         Some devices need time to transition states after SetAVTransportURI
         before they'll accept a Play command. This polls GetCurrentTransportActions
         until "Play" is in the allowed actions.
-        
+
         Source: async_upnp_client DmrDevice.async_wait_for_can_play()
-        
+
         Args:
             client: aiohttp session for DLNA requests
             max_wait: Maximum seconds to wait (default 5.0)
-            
+
         Returns:
             True if Play is available, False if timeout
         """
@@ -647,7 +647,7 @@ class DlnaDevice:
 
         poll_interval = 0.25
         end_time = time.monotonic() + max_wait
-        
+
         while time.monotonic() < end_time:
             try:
                 result = await avt_service.control("GetCurrentTransportActions", {"InstanceID": 0}, client=client)
@@ -658,9 +658,9 @@ class DlnaDevice:
                         return True
             except Exception as e:
                 logger.debug("%s wait_for_can_play error: %s", self.name, e)
-            
+
             await asyncio.sleep(poll_interval)
-        
+
         logger.debug("%s wait_for_can_play: timeout after %.1fs", self.name, max_wait)
         return False
 
@@ -796,11 +796,11 @@ async def get_device_by_uuid(uuid: str) -> "DlnaDevice | VirtualDlnaDevice | Non
                 break
         else:
             device = None
-    
+
     if device is not None:
         await device.get_data()
         return device
-    
+
     # Fallback to virtual devices
     try:
         from dlna.virtual import get_virtual_device_by_uuid

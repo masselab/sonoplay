@@ -189,34 +189,34 @@ class PlayQueue:
     def build_transcode_url(self, track: DotMap) -> str:
         """
         Build a Plex transcode URL that Sonos can play.
-        
+
         Uses Plex's universal transcode endpoint. Requires session ID,
         protocol, and client identifier for Plex to accept the request.
-        
+
         Args:
             track: The track object containing ratingKey
-        
+
         Returns:
             URL string for transcoded audio stream
         """
         from urllib.parse import quote
         import uuid
-        
+
         rating_key = track.ratingKey
-        
+
         # URL-encode the path (slashes become %2F)
         encoded_path = quote(f'/library/metadata/{rating_key}', safe='')
-        
+
         # Generate a unique session ID for this transcode request
         session_id = f"sonoplay-{uuid.uuid4().hex[:8]}"
-        
+
         # Get client identifier from plex_lib if available
         client_id = getattr(self.plex_lib, 'client_identifier', None)
         if not client_id and hasattr(self.plex_lib, 'device') and self.plex_lib.device:
             client_id = getattr(self.plex_lib.device, 'uuid', 'sonoplay-default')
         if not client_id:
             client_id = 'sonoplay-default'
-        
+
         # Build query with required parameters for Plex transcode
         query_parts = [
             f"path={encoded_path}",
@@ -233,11 +233,11 @@ class PlayQueue:
             f"X-Plex-Client-Identifier={client_id}",
         ]
         query = "&".join(query_parts)
-        
+
         # Build base URL - use .mp3 suffix for Sonos compatibility
         # Sonos requires a recognized audio file extension
         base_path = "/audio/:/transcode/universal/start.mp3"
-        
+
         return self._build_stream_url(f"{base_path}?{query}")
 
     def _build_stream_url(self, resource: str) -> str:
@@ -246,18 +246,18 @@ class PlayQueue:
     def url_for_track(self, track: DotMap, force_transcode: bool = False) -> str:
         """
         Get the URL for a track, using transcoding if needed.
-        
+
         Args:
             track: The track object containing media information
             force_transcode: If True, returns a Plex transcode URL
-        
+
         Returns:
             The URL string for playing the track
         """
         if force_transcode:
             logger.info("Using Plex transcode for high-bitrate track: %s", getattr(track, 'title', 'Unknown'))
             return self.build_transcode_url(track)
-        
+
         return self._build_stream_url(track.Media[0].Part[0].key)
 
     def _album_art_uri_for_track(self, track: DotMap) -> str | None:
@@ -319,27 +319,27 @@ class PlayQueue:
         # Get configured thresholds
         threshold_kbps = settings.audio_transcode_threshold_kbps
         sample_limit_hz = settings.audio_transcode_max_sample_rate_hz
-        
+
         # If no thresholds configured, allow everything
         if not threshold_kbps and not sample_limit_hz:
             return True
-        
+
         try:
             # Extract media info
             media = track.Media[0] if hasattr(track, 'Media') and track.Media else None
             if not media:
                 return True  # No media info, assume playable
-            
+
             # Check bitrate
             bitrate = getattr(media, 'bitrate', None)
             if bitrate and threshold_kbps and bitrate > threshold_kbps:
                 return False
-            
+
             # Check sample rate
             sample_rate = getattr(media, 'audioSampleRate', None)
             if sample_rate and sample_limit_hz and sample_rate > sample_limit_hz:
                 return False
-            
+
             return True
         except Exception:
             return True  # On error, assume playable

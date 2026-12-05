@@ -1,15 +1,15 @@
 from .dlna_device import devices, get_device_by_uuid, get_device_data
 from .discover import DlnaDiscover
 from .virtual import (
-	load_virtual_devices,
-	list_virtual_devices,
-	list_virtual_devices_with_summaries,
-	get_virtual_device_by_uuid,
-	create_virtual_device,
-	update_virtual_device,
-	delete_virtual_device,
-	list_physical_device_snapshots,
-	VirtualDeviceError,
-	CapabilityMismatchError,
-	UnknownMemberError,
+    load_virtual_devices,
+    list_virtual_devices,
+    list_virtual_devices_with_summaries,
+    get_virtual_device_by_uuid,
+    create_virtual_device,
+    update_virtual_device,
+    delete_virtual_device,
+    list_physical_device_snapshots,
+    VirtualDeviceError,
+    CapabilityMismatchError,
+    UnknownMemberError,
 )

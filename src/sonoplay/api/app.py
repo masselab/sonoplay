@@ -17,7 +17,7 @@ STATIC_DIR = PROJECT_ROOT / "static"
 
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application.
-    
+
     Returns:
         Configured FastAPI instance with routes and middleware
     """

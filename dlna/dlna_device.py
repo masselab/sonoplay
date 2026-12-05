@@ -801,7 +801,7 @@ async def get_device_by_uuid(uuid: str) -> "DlnaDevice | VirtualDlnaDevice | Non
 
     # Fallback to virtual devices
     try:
-        from dlna.virtual import get_virtual_device_by_uuid
+        from dlna.virtual.devices import get_virtual_device_by_uuid
 
         virtual_device = await get_virtual_device_by_uuid(uuid)
         if virtual_device is not None:

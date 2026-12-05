@@ -39,24 +39,23 @@ from pydantic import BaseModel, Field
 from typing_extensions import override
 import uvicorn
 
-from dlna import (
+from dlna.discover import DlnaDiscover
+from dlna.dlna_device import DlnaDevice, NotARendererError, devices, get_device_by_uuid, get_device_data
+from dlna.virtual.devices import (
     CapabilityMismatchError,
-    DlnaDiscover,
+    PhysicalDeviceSnapshotDict,
     UnknownMemberError,
     VirtualDeviceError,
+    VirtualDeviceSummaryDict,
+    VirtualDlnaDevice,
     create_virtual_device,
     delete_virtual_device,
-    devices,
-    get_device_by_uuid,
-    get_device_data,
     list_physical_device_snapshots,
     list_virtual_devices,
     list_virtual_devices_with_summaries,
     load_virtual_devices,
     update_virtual_device,
 )
-from dlna.dlna_device import DlnaDevice, NotARendererError
-from dlna.virtual.devices import PhysicalDeviceSnapshotDict, VirtualDeviceSummaryDict, VirtualDlnaDevice
 from plex import pin_login
 from plex.adapters import adapter_by_device
 from plex.gdm import PlexGDM
@@ -1163,7 +1162,7 @@ def start_plex_server(port: int | None = None) -> None:
     if port is None:
         port = settings.http_port
 
-    uvicorn.run("plex:plex_server", host="0.0.0.0", port=port)
+    uvicorn.run("plex.plexserver:plex_server", host="0.0.0.0", port=port)
 
 
 if __name__ == "__main__":

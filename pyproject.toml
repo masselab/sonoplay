@@ -73,7 +73,7 @@ select = [
 
 [tool.ruff.lint.isort]
 force-sort-within-sections = true
-known-first-party = ["dlna", "logging_config", "plex", "settings", "src", "utils", "version"]
+known-first-party = ["dlna", "plex", "settings", "sonoplay", "utils", "version"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "typing.Any" = { msg = "Use a concrete type, Protocol, TypedDict, or generic instead of Any." }
@@ -89,7 +89,6 @@ project-includes = [
     "src",
     "utils",
     "main.py",
-    "logging_config.py",
     "version.py",
 ]
 search-path = [".", "src"]

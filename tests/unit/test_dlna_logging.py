@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-import sonoplay.plex.plexserver as server
+import sonoplay.web.lifecycle as server
 
 
 @pytest.mark.asyncio

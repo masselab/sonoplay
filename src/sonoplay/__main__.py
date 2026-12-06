@@ -1,6 +1,6 @@
 from sonoplay.core.logging import configure_logging
-from sonoplay.plex.plexserver import start_plex_server
 from sonoplay.version import print_banner
+from sonoplay.web.app import start_plex_server
 
 
 def main() -> None:

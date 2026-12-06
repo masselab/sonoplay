@@ -13,8 +13,6 @@
 # Runtime: application code
 !LICENSE
 !NOTICE
-!templates/
-!static/
 
 # Exclude Python bytecache from whitelisted dirs
 **/__pycache__/

@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 import json
 import logging
@@ -19,7 +19,7 @@ from sonoplay.dlna.virtual.volume import map_volume_to_device
 from sonoplay.plex import pin_login
 from sonoplay.plex.adapters import PlexDlnaAdapter, adapter_by_device, adapters, remove_adapter
 from sonoplay.plex.gdm import PlexGDM
-from sonoplay.settings import settings
+from sonoplay.settings import atomic_write_text, quarantine_corrupt_file, settings
 from sonoplay.settings.datastore import JsonValue
 from sonoplay.utils import convert_volume, extract_value
 
@@ -259,11 +259,12 @@ async def _read_store() -> list[VirtualDeviceDefDict]:
         return []
 
     def _read() -> list[VirtualDeviceDefDict]:
-        with path.open("r", encoding="utf-8") as fh:
-            try:
+        try:
+            with path.open("r", encoding="utf-8") as fh:
                 loaded = json.load(fh)
-            except json.JSONDecodeError:
-                return []
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            quarantine_corrupt_file(path)
+            return []
         if not isinstance(loaded, list):
             return []
         definitions: list[VirtualDeviceDefDict] = []
@@ -275,17 +276,9 @@ async def _read_store() -> list[VirtualDeviceDefDict]:
     return await asyncio.to_thread(_read)
 
 
-async def _write_store(definitions: Iterable[VirtualDeviceDefDict]) -> None:
-    path = _store_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-
-    data = list(definitions)
-
-    def _write() -> None:
-        with path.open("w", encoding="utf-8") as fh:
-            json.dump(data, fh, indent=4)
-
-    await asyncio.to_thread(_write)
+async def _save_registry() -> None:
+    text = json.dumps([device.definition.to_dict() for device in _virtual_devices.values()], indent=4)
+    await asyncio.to_thread(atomic_write_text, _store_path(), text)
 
 
 @dataclass
@@ -1146,6 +1139,7 @@ async def _stop_virtual_runtime(uuid_value: str, device: VirtualDlnaDevice | Non
     if device is None:
         device = _virtual_devices.get(uuid_value)
     if device is not None:
+        device._release_all_control()
         try:
             await announce_device_disconnected(device)
         except Exception as e:
@@ -1291,9 +1285,7 @@ async def create_virtual_device(name: str, member_uuids: list[str]) -> VirtualDe
         definition = await _build_definition(name, member_devices)
         device = VirtualDlnaDevice(definition)
         _virtual_devices[device.uuid] = device
-        raw = await _read_store()
-        raw.append(definition.to_dict())
-        await _write_store(raw)
+        await _save_registry()
 
     await _ensure_virtual_runtime(device)
     return await device.summary()
@@ -1312,13 +1304,12 @@ async def update_virtual_device(
 
         is_rename_keeping_membership_and_metadata = member_uuids is None
         if is_rename_keeping_membership_and_metadata:
-            definition = VirtualDeviceDefinition(
-                uuid=current_definition.uuid,
+            definition = replace(
+                current_definition,
                 name=new_name,
                 member_uuids=list(current_definition.member_uuids),
-                capabilities_hash=current_definition.capabilities_hash,
                 metadata=current_definition.metadata.copy(),
-                created_at=current_definition.created_at,
+                member_capabilities=dict(current_definition.member_capabilities),
                 updated_at=_now_iso(),
             )
         else:
@@ -1327,13 +1318,7 @@ async def update_virtual_device(
 
         device.update_definition(definition)
         await device.refresh_member_snapshot()
-
-        raw = await _read_store()
-        for idx, entry in enumerate(raw):
-            if entry.get("uuid") == uuid_value:
-                raw[idx] = definition.to_dict()
-                break
-        await _write_store(raw)
+        await _save_registry()
 
     await _ensure_virtual_runtime(device)
     return await device.summary()
@@ -1344,10 +1329,7 @@ async def delete_virtual_device(uuid_value: str) -> None:
         device = _virtual_devices.pop(uuid_value, None)
         if device is None:
             return
-
-        raw = await _read_store()
-        raw = [entry for entry in raw if entry.get("uuid") != uuid_value]
-        await _write_store(raw)
+        await _save_registry()
 
     await _stop_virtual_runtime(uuid_value, device=device)
     settings.set_token_for_uuid(uuid_value, None)

@@ -39,8 +39,15 @@ from pydantic import BaseModel, Field
 import uvicorn
 
 from sonoplay.core.logging import apply_log_level
+from sonoplay.core.tasks import cancel_background_tasks, spawn
 from sonoplay.dlna.discover import DlnaDiscover
-from sonoplay.dlna.dlna_device import DlnaDevice, NotARendererError, devices, get_device_data
+from sonoplay.dlna.dlna_device import (
+    DlnaDevice,
+    NotARendererError,
+    add_device,
+    devices,
+    get_device_data,
+)
 from sonoplay.dlna.registry import get_device_by_uuid
 from sonoplay.dlna.virtual.devices import (
     CapabilityMismatchError,
@@ -265,18 +272,25 @@ async def on_new_dlna_device(location_url: str) -> None:
             _discovery_errors.popitem(last=False)
         return
     _discovery_errors.pop(location_url, None)
+    moved = next((known for known in devices if known.uuid == device.uuid), None)
+    if moved is not None:
+        logger.info("dlna device %s moved from %s to %s", device.name, moved.location_url, location_url)
+        await moved.remove_self()
     logger.info("got new dlna device from %s", device.name)
-    asyncio.create_task(device.loop_subscribe(), name=f"dlna sub {device.name}")
-    devices.append(device)
+    await add_device(device)
+    spawn(device.loop_subscribe(), name=f"dlna sub {device.name}")
     adapter = await adapter_by_device(device)
     settings.mark_device_status(device.uuid, "online")
     adapter.start_plex_tv_notify()
+    previous_gdm = _gdm_by_uuid.pop(device.uuid, None)
+    if previous_gdm is not None:
+        previous_gdm.stop()
     gdm = PlexGDM(device)
     gdm.run()
-    _gdm_instances.append(gdm)
+    _gdm_by_uuid[device.uuid] = gdm
 
 
-_gdm_instances: list[PlexGDM] = []
+_gdm_by_uuid: dict[str, PlexGDM] = {}
 
 dlna_discover = DlnaDiscover(on_new_dlna_device)
 
@@ -312,7 +326,7 @@ async def guess_host_ip(request: Request) -> None:
     target_devices.extend(list_virtual_devices())
     for device in target_devices:
         adapter = await adapter_by_device(device)
-        asyncio.create_task(adapter.update_plex_tv_connection())
+        spawn(adapter.update_plex_tv_connection(), name=f"plex.tv connection {device.name}")
 
 
 async def build_response(
@@ -360,7 +374,7 @@ async def on_startup() -> None:
     timeout = aiohttp.ClientTimeout(total=settings.http_timeout_default, connect=settings.http_timeout_connect)
     g.http = aiohttp.ClientSession(timeout=timeout)
     await dlna_discover.discover()
-    asyncio.create_task(sub_man.start())
+    spawn(sub_man.start(), name="plex subscriber notify")
     await sub_man.start_cleanup_task()
     await get_device_data()
     await load_virtual_devices()
@@ -371,19 +385,22 @@ async def on_startup() -> None:
 async def on_shutdown() -> None:
     await sub_man.stop_cleanup_task()
     sub_man.stop()
-    for gdm in _gdm_instances:
+    for gdm in _gdm_by_uuid.values():
         try:
             gdm.stop()
         except Exception:
             logger.debug("Error stopping GDM instance", exc_info=True)
-    _gdm_instances.clear()
+    _gdm_by_uuid.clear()
     stop_tasks = []
     for device in devices:
         adapter = await adapter_by_device(device)
         if adapter.queue is not None:
             stop_tasks.append(adapter.stop())
         stop_tasks.append(device.remove_self())
-    await asyncio.gather(*stop_tasks)
+    for result in await asyncio.gather(*stop_tasks, return_exceptions=True):
+        if isinstance(result, Exception):
+            logger.warning("error while stopping a device at shutdown: %r", result)
+    await cancel_background_tasks()
     await g.close_http()
 
 
@@ -1031,7 +1048,7 @@ async def timeline_poll(
         if device is None:
             raise HTTPException(404, f"device not found {target_uuid}")
         if hasattr(device, "loop_subscribe"):
-            asyncio.create_task(device.loop_subscribe())
+            spawn(device.loop_subscribe(), name=f"dlna sub {device.name}")
         adapter = await adapter_by_device(device)
         adapter.state.touch_access_time()
         if wait == 1:
@@ -1056,7 +1073,7 @@ async def timeline_poll(
         msg = msg.format(command_id=commandID)
         if datetime.now(UTC) - begin_time >= timedelta(milliseconds=500):
             logger.debug(f"Slow poll request: {request.url} took {datetime.now(UTC) - begin_time}")
-        asyncio.create_task(sub_man.notify_server_device(device, force=True))
+        spawn(sub_man.notify_server_device(device, force=True), name=f"notify server {device.name}")
         return await build_response(msg, device=device, headers=timeline_poll_headers(device))
     finally:
         async with _poll_lock:

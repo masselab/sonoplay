@@ -1,6 +1,5 @@
 import asyncio
-from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping
-from contextlib import contextmanager
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 import json
@@ -12,10 +11,16 @@ import uuid
 import aiohttp
 from dotmap import DotMap
 
+from sonoplay.core.tasks import spawn
 from sonoplay.dlna.device_events import announce_device_disconnected
 from sonoplay.dlna.dlna_device import ActionFieldValue, DlnaDevice
 from sonoplay.dlna.dlna_device import devices as physical_devices
-from sonoplay.dlna.virtual.volume import map_volume_to_device
+from sonoplay.dlna.virtual.volume import (
+    GROUP_VOLUME_MAX,
+    GROUP_VOLUME_MIN,
+    map_device_to_group_volume,
+    map_volume_to_device,
+)
 from sonoplay.plex import pin_login
 from sonoplay.plex.adapters import PlexDlnaAdapter, adapter_by_device, adapters, remove_adapter
 from sonoplay.plex.gdm import PlexGDM
@@ -329,24 +334,11 @@ class VirtualDeviceDefinition:
 
 class VirtualDlnaDevice:
     def __init__(self, definition: VirtualDeviceDefinition):
-        self.definition = definition
-        self.uuid = definition.uuid
-        self.name = definition.name
-        self.member_uuids = list(definition.member_uuids)
-        self.capabilities_hash = definition.capabilities_hash
-        self.is_heterogeneous = definition.is_heterogeneous
-        self.member_capabilities = dict(definition.member_capabilities)
-        metadata = definition.metadata or {}
-        self.model = metadata.get("model", f"{self.name} (Virtual Group)")
-        self.ip = metadata.get("ip", "virtual")
-        volume_meta = metadata.get("volume", {})
-        self.volume_min = volume_meta.get("min", 0)
-        self.volume_max = volume_meta.get("max", 100)
-        self.volume_step = volume_meta.get("step", 1)
-        self.services = metadata.get("services", [])
-        self._metadata = metadata
-        self._lock = asyncio.Lock()
-        self._is_actively_playing = False
+        self.update_definition(definition)
+        self.volume_min = GROUP_VOLUME_MIN
+        self.volume_max = GROUP_VOLUME_MAX
+        self.volume_step = 1
+        self._group_session_active = False
         self._attached_adapters: dict[str, PlexDlnaAdapter] = {}
         self._suspended_member_uuids: set[str] = set()
         self._active_target_uri: str | None = None
@@ -372,10 +364,6 @@ class VirtualDlnaDevice:
         self._metadata = metadata
         self.model = metadata.get("model", f"{self.name} (Virtual Group)")
         self.ip = metadata.get("ip", "virtual")
-        volume_meta = metadata.get("volume", {})
-        self.volume_min = volume_meta.get("min", 0)
-        self.volume_max = volume_meta.get("max", 100)
-        self.volume_step = volume_meta.get("step", 1)
         self.services = metadata.get("services", [])
 
     async def _resolve_members(self) -> tuple[list["DlnaDevice"], list[str]]:
@@ -438,19 +426,6 @@ class VirtualDlnaDevice:
             adapter.detach_virtual_controller(self)
         self._attached_adapters.pop(member_uuid, None)
 
-    @staticmethod
-    @contextmanager
-    def _members_stop_tracking_own_stats(member_adapters: list["PlexDlnaAdapter"]) -> Generator[None]:
-        previous_flags: list[bool] = []
-        for adapter in member_adapters:
-            previous_flags.append(adapter._controlled_by_virtual_device)
-            adapter._controlled_by_virtual_device = True
-        try:
-            yield
-        finally:
-            for adapter, previous in zip(member_adapters, previous_flags, strict=True):
-                adapter._controlled_by_virtual_device = previous
-
     def _filter_active_devices(self, devices: Iterable["DlnaDevice"]) -> list["DlnaDevice"]:
         return [device for device in devices if not self._is_member_suspended(device.uuid)]
 
@@ -496,31 +471,29 @@ class VirtualDlnaDevice:
             member_adapters.append(await adapter_by_device(device))
         self._ensure_control(member_adapters)
 
-        with self._members_stop_tracking_own_stats(member_adapters):
+        async def call_member_with_logging(device: "DlnaDevice") -> T:
+            logger.debug("virtual group %s: %s start for member %s", self.name, method_name, device.name)
+            try:
+                result = await call(device)
+                summary = self._summarize_result(result)
+                logger.debug(
+                    "virtual group %s: %s success for member %s -> %s", self.name, method_name, device.name, summary
+                )
+                return result
+            except Exception as exc:
+                logger.warning(
+                    "virtual group %s: %s error for member %s: %s %s",
+                    self.name,
+                    method_name,
+                    device.name,
+                    exc.__class__.__name__,
+                    exc,
+                )
+                raise
 
-            async def call_member_with_logging(device: "DlnaDevice") -> T:
-                logger.debug("virtual group %s: %s start for member %s", self.name, method_name, device.name)
-                try:
-                    result = await call(device)
-                    summary = self._summarize_result(result)
-                    logger.debug(
-                        "virtual group %s: %s success for member %s -> %s", self.name, method_name, device.name, summary
-                    )
-                    return result
-                except Exception as exc:
-                    logger.warning(
-                        "virtual group %s: %s error for member %s: %s %s",
-                        self.name,
-                        method_name,
-                        device.name,
-                        exc.__class__.__name__,
-                        exc,
-                    )
-                    raise
-
-            tasks = [call_member_with_logging(device) for device in active_devices]
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-            return _first_success_or_raise_last_exception(results)
+        tasks = [call_member_with_logging(device) for device in active_devices]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        return _first_success_or_raise_last_exception(results)
 
     async def _aggregate_first(
         self,
@@ -556,7 +529,7 @@ class VirtualDlnaDevice:
         await self._stop_solo_playback_so_group_start_owns_transport_state(resolved, member_adapters)
 
         try:
-            self._is_actively_playing = True
+            self._group_session_active = True
             self._active_target_uri = uri
             return await self._fan_out(
                 "SetAVTransportURI",
@@ -566,7 +539,7 @@ class VirtualDlnaDevice:
                 ),
             )
         except Exception:
-            self._is_actively_playing = False
+            self._group_session_active = False
             self._active_target_uri = None
             self._release_all_control()
             raise
@@ -614,11 +587,11 @@ class VirtualDlnaDevice:
             await asyncio.sleep(SOLO_STOP_SETTLE_SECONDS)
 
     async def Play(self, client: aiohttp.ClientSession | None = None) -> DotMap | None:
-        self._is_actively_playing = True
+        self._group_session_active = True
         return await self._fan_out("Play", lambda device: device.Play(client=client))
 
     async def Stop(self, client: aiohttp.ClientSession | None = None) -> DotMap | None:
-        self._is_actively_playing = False
+        self._group_session_active = False
         self._active_target_uri = None
         try:
             return await self._fan_out("Stop", lambda device: device.Stop(client=client))
@@ -626,7 +599,6 @@ class VirtualDlnaDevice:
             self._release_all_control()
 
     async def Pause(self, client: aiohttp.ClientSession | None = None) -> DotMap | None:
-        self._is_actively_playing = False
         return await self._fan_out("Pause", lambda device: device.Pause(client=client))
 
     async def Seek(self, position: str, client: aiohttp.ClientSession | None = None) -> DotMap | None:
@@ -644,15 +616,14 @@ class VirtualDlnaDevice:
             member_adapters.append(await adapter_by_device(device))
         self._ensure_control(member_adapters)
 
-        with self._members_stop_tracking_own_stats(member_adapters):
-            coros = []
-            for device in active_devices:
-                device_volume = self._device_volume_for_group_volume(device, volume_value)
-                coros.append(device.SetVolume(device_volume, client=client))
-            results = await asyncio.gather(*coros, return_exceptions=True)
-            for result in results:
-                if isinstance(result, Exception):
-                    raise result
+        coros = []
+        for device in active_devices:
+            device_volume = self._device_volume_for_group_volume(device, volume_value)
+            coros.append(device.SetVolume(device_volume, client=client))
+        results = await asyncio.gather(*coros, return_exceptions=True)
+        for result in results:
+            if isinstance(result, Exception):
+                raise result
         return True
 
     def _device_volume_for_group_volume(self, device: "DlnaDevice", volume_value: int) -> int:
@@ -673,6 +644,12 @@ class VirtualDlnaDevice:
             getattr(device, "volume_step", 1),
         )
 
+    def _group_volume_for_device_volume(self, device: "DlnaDevice", device_volume: int) -> int:
+        caps = self.member_capabilities.get(device.uuid) if self.is_heterogeneous else None
+        if caps is not None:
+            return map_device_to_group_volume(device_volume, caps["volume_min"], caps["volume_max"])
+        return map_device_to_group_volume(device_volume, device.volume_min, device.volume_max)
+
     async def GetVolume(self, client: aiohttp.ClientSession | None = None) -> DotMap:
         resolved, _ = await self._resolve_members()
         active_devices = self._filter_active_devices(resolved)
@@ -685,7 +662,7 @@ class VirtualDlnaDevice:
                 if info is not None:
                     raw_vol = extract_value(getattr(info, "CurrentVolume", 0), 0)
                     if isinstance(raw_vol, (int, float, str)):
-                        volumes.append(int(raw_vol))
+                        volumes.append(self._group_volume_for_device_volume(device, int(raw_vol)))
             except Exception:
                 continue
         if not volumes:
@@ -712,7 +689,7 @@ class VirtualDlnaDevice:
 
     @property
     def _must_hide_members_solo_playback_from_group_stats(self) -> bool:
-        return not self._is_actively_playing
+        return not self._group_session_active
 
     async def GetTransportInfo(self, client: aiohttp.ClientSession | None = None) -> DotMap:
         if self._must_hide_members_solo_playback_from_group_stats:
@@ -886,7 +863,7 @@ class VirtualDlnaDevice:
         resolved_map = {d.uuid: d for d in resolved}
         details: list[MemberDetailDict] = []
 
-        expected_uri = self._active_target_uri if self._is_actively_playing else None
+        expected_uri = self._active_target_uri if self._group_session_active else None
 
         for member_uuid in self.member_uuids:
             device = resolved_map.get(member_uuid)
@@ -904,15 +881,15 @@ class VirtualDlnaDevice:
                 elif normalized_state == "PAUSED_PLAYBACK":
                     status = "paused"
                 elif normalized_state == "TRANSITIONING":
-                    if self._is_actively_playing or (expected_uri and current_uri == expected_uri):
+                    if self._group_session_active or (expected_uri and current_uri == expected_uri):
                         status = "playing"
                     elif status == "offline":
                         status = "online"
-                elif normalized_state == "STOPPED" and self._is_actively_playing:
+                elif normalized_state == "STOPPED" and self._group_session_active:
                     if expected_uri and current_uri == expected_uri and elapsed_ms > 0:
                         status = "playing"
 
-                if status in {"online", "offline"} and self._is_actively_playing:
+                if status in {"online", "offline"} and self._group_session_active:
                     if expected_uri and current_uri == expected_uri:
                         status = "playing"
                     elif getattr(adapter, "_controlled_by_virtual_device", False) and elapsed_ms > 0:
@@ -1102,7 +1079,7 @@ async def _ensure_virtual_runtime(device: VirtualDlnaDevice) -> None:
     if adapter_created:
         adapter.start_plex_tv_notify()
     if settings.host_ip not in (None, "0.0.0.0"):
-        asyncio.create_task(adapter.update_plex_tv_connection())
+        spawn(adapter.update_plex_tv_connection(), name=f"plex.tv connection {device.name}")
 
     existing_gdm = _virtual_gdm_sessions.get(device.uuid)
     if existing_gdm is not None:

@@ -44,6 +44,9 @@ dev = [
     "ruff>=0.17.6",
 ]
 
+[tool.setuptools.package-data]
+sonoplay = ["web/templates/**/*", "web/static/**/*"]
+
 [project.scripts]
 sonoplay = "sonoplay.__main__:main"
 

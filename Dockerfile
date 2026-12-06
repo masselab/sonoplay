@@ -38,8 +38,6 @@ RUN groupadd -r -g 999 sonoplay \
 # Copy self-contained venv and application code directly with final ownership
 # (avoids a separate `chown -R` layer that would double the image size)
 COPY --from=builder --chown=999:999 /app/.venv /app/.venv
-COPY --chown=999:999 templates/ templates/
-COPY --chown=999:999 static/ static/
 COPY --chown=999:999 LICENSE NOTICE ./
 
 ENV PATH="/app/.venv/bin:$PATH" \

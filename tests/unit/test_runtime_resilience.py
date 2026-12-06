@@ -10,10 +10,10 @@ from sonoplay.core.tasks import cancel_background_tasks, spawn
 from sonoplay.dlna.dlna_device import DlnaDevice, devices
 from sonoplay.dlna.virtual.devices import VirtualDlnaDevice
 from sonoplay.dlna.virtual.store import MemberCapabilityDict, VirtualDeviceDefinition
-from sonoplay.plex import plexserver
 from sonoplay.plex.adapters import PlexDlnaAdapter
 from sonoplay.plex.dlna_state import DlnaState
 from sonoplay.plex.subscribe import SubscribeManager
+from sonoplay.web import lifecycle
 
 
 async def _fail() -> None:
@@ -118,11 +118,11 @@ async def test_subscriber_added_during_device_lookup_does_not_kill_notify_loop()
 @pytest.fixture
 def restored_device_registry() -> Iterator[None]:
     devices_before = list(devices)
-    gdm_before = dict(plexserver._gdm_by_uuid)
+    gdm_before = dict(lifecycle._gdm_by_uuid)
     yield
     devices[:] = devices_before
-    plexserver._gdm_by_uuid.clear()
-    plexserver._gdm_by_uuid.update(gdm_before)
+    lifecycle._gdm_by_uuid.clear()
+    lifecycle._gdm_by_uuid.update(gdm_before)
 
 
 async def _discovered_kitchen(self: DlnaDevice) -> None:
@@ -134,12 +134,12 @@ async def _discover_kitchen_at(location: str, *, old_location_answers: bool) -> 
     with (
         patch.object(DlnaDevice, "get_data", _discovered_kitchen),
         patch.object(DlnaDevice, "loop_subscribe", AsyncMock()),
-        patch("sonoplay.plex.plexserver._answers_at_its_location", AsyncMock(return_value=old_location_answers)),
-        patch("sonoplay.plex.plexserver.adapter_by_device", AsyncMock(return_value=MagicMock())),
-        patch("sonoplay.plex.plexserver.settings", MagicMock()),
-        patch("sonoplay.plex.plexserver.PlexGDM", MagicMock()),
+        patch("sonoplay.web.lifecycle._answers_at_its_location", AsyncMock(return_value=old_location_answers)),
+        patch("sonoplay.web.lifecycle.adapter_by_device", AsyncMock(return_value=MagicMock())),
+        patch("sonoplay.web.lifecycle.settings", MagicMock()),
+        patch("sonoplay.web.lifecycle.PlexGDM", MagicMock()),
     ):
-        await plexserver.on_new_dlna_device(location)
+        await lifecycle.on_new_dlna_device(location)
 
 
 def _registered_kitchen(location: str) -> DlnaDevice:

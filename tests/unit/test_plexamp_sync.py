@@ -10,8 +10,8 @@ import pytest
 
 from sonoplay.plex.adapters import PlexDlnaAdapter, adapters
 from sonoplay.plex.dlna_state import DlnaState
-from sonoplay.plex.plexserver import timeline_poll
 from sonoplay.plex.subscribe import TIMELINE_STOPPED, SubscribeManager
+from sonoplay.web.routes.player import timeline_poll
 
 type AdapterFactory = Callable[..., PlexDlnaAdapter]
 type FakeDlnaFactory = Callable[[str], MagicMock]
@@ -270,14 +270,14 @@ async def test_timeline_poll_caps_wait_and_touches_access_time(make_adapter: Ada
     )
 
     with (
-        patch("sonoplay.plex.plexserver.guess_host_ip", AsyncMock()),
-        patch("sonoplay.plex.plexserver.get_device_by_uuid", AsyncMock(return_value=adapter.dlna)),
-        patch("sonoplay.plex.plexserver.adapter_by_device", AsyncMock(return_value=adapter)),
-        patch("sonoplay.plex.plexserver.sub_man.msg_for_device", AsyncMock(return_value=None)),
-        patch("sonoplay.plex.plexserver.sub_man.notify_server_device", AsyncMock()),
-        patch("sonoplay.plex.plexserver.sub_man.touch_subscriber") as mock_touch_sub,
-        patch("sonoplay.plex.plexserver.asyncio.sleep", AsyncMock()) as mock_sleep,
-        patch("sonoplay.plex.plexserver.settings", SimpleNamespace(plex_notify_interval=0.5)),
+        patch("sonoplay.web.routes.player.guess_host_ip", AsyncMock()),
+        patch("sonoplay.web.routes.player.get_device_by_uuid", AsyncMock(return_value=adapter.dlna)),
+        patch("sonoplay.web.routes.player.adapter_by_device", AsyncMock(return_value=adapter)),
+        patch("sonoplay.web.routes.player.sub_man.msg_for_device", AsyncMock(return_value=None)),
+        patch("sonoplay.web.routes.player.sub_man.notify_server_device", AsyncMock()),
+        patch("sonoplay.web.routes.player.sub_man.touch_subscriber") as mock_touch_sub,
+        patch("sonoplay.web.routes.player.asyncio.sleep", AsyncMock()) as mock_sleep,
+        patch("sonoplay.web.routes.player.settings", SimpleNamespace(plex_notify_interval=0.5)),
     ):
         response = await timeline_poll(
             request=request,

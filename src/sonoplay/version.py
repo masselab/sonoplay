@@ -1,4 +1,6 @@
-VERSION = "1.2.5"
+from importlib.metadata import version
+
+VERSION = version("sonoplay")
 
 
 def print_banner() -> None:

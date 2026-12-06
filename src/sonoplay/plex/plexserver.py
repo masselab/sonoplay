@@ -38,6 +38,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 import uvicorn
 
+from sonoplay.core.http import g
 from sonoplay.core.logging import apply_log_level
 from sonoplay.core.tasks import cancel_background_tasks, spawn
 from sonoplay.dlna.discover import DlnaDiscover
@@ -64,14 +65,16 @@ from sonoplay.dlna.virtual.devices import (
     load_virtual_devices,
     update_virtual_device,
 )
+from sonoplay.dlna.xml import xml2dict
 from sonoplay.plex import pin_login
 from sonoplay.plex.adapters import PlexDlnaAdapter, adapter_by_device
 from sonoplay.plex.gdm import PlexGDM
+from sonoplay.plex.headers import plex_server_response_headers, timeline_poll_headers
 from sonoplay.plex.subscribe import TIMELINE_STOPPED, format_timeline_state, sub_man
 from sonoplay.settings import settings
 from sonoplay.settings.datastore import JsonObject
-from sonoplay.utils import g, plex_server_response_headers, require_valid_uuid, timeline_poll_headers, xml2dict
 from sonoplay.version import VERSION
+from sonoplay.web.validation import require_valid_uuid
 
 XML_HEADER = '<?xml version="1.0" encoding="UTF-8"?>\n'
 XML_OK = XML_HEADER + '<Response code="200" status="OK"/>'

@@ -1,3 +1,25 @@
+def convert_volume(
+    value: int,
+    from_max: int,
+    from_min: int,
+    to_max: int,
+    to_min: int,
+    to_step: int,
+) -> int:
+    if from_max == to_max and from_min == to_min:
+        return value
+    if from_max - from_min == to_max - to_min:
+        return value - from_min + to_min
+    from_range = from_max - from_min
+    if from_range == 0:
+        return to_min
+    if to_step == 0:
+        to_step = 1
+    percent = float(value - from_min) / float(from_range)
+    scaled = percent * (to_max - to_min)
+    return int(scaled / to_step) + to_min
+
+
 GROUP_VOLUME_MIN = 0
 GROUP_VOLUME_MAX = 100
 

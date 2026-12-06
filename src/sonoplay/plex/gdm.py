@@ -5,6 +5,7 @@ import logging
 import socket
 from typing import override
 
+from sonoplay.core.tasks import spawn
 from sonoplay.settings import settings
 from sonoplay.utils import DatagramTransportLike, PlexDeviceLike
 
@@ -112,11 +113,16 @@ class PlexGDM:
                 self.socket = None
             raise
 
-    def run(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
+    def run(self) -> None:
         self.init_socket()
-        if loop is None:
-            loop = asyncio.get_running_loop()
-        asyncio.create_task(loop.create_datagram_endpoint(get_protocol(self), sock=self.socket))
+        socket_to_serve = self.socket
+
+        async def serve() -> None:
+            if socket_to_serve is None or socket_to_serve is not self.socket:
+                return
+            await asyncio.get_running_loop().create_datagram_endpoint(get_protocol(self), sock=socket_to_serve)
+
+        spawn(serve(), name="plex gdm")
 
     def stop(self) -> None:
         transport = getattr(self.protocol, "transport", None)

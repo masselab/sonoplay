@@ -1,0 +1,147 @@
+import asyncio
+from collections.abc import Iterator
+import logging
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from dotmap import DotMap
+import pytest
+
+from sonoplay.core.tasks import cancel_background_tasks, spawn
+from sonoplay.dlna.dlna_device import DlnaDevice, devices
+from sonoplay.dlna.virtual.devices import MemberCapabilityDict, VirtualDeviceDefinition, VirtualDlnaDevice
+from sonoplay.plex import plexserver
+from sonoplay.plex.subscribe import SubscribeManager
+
+
+async def _fail() -> None:
+    raise RuntimeError("boom")
+
+
+async def _wait_forever() -> None:
+    await asyncio.Event().wait()
+
+
+async def test_background_task_failure_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    task = spawn(_fail(), name="failing job")
+    await asyncio.gather(task, return_exceptions=True)
+    await asyncio.sleep(0)
+
+    assert any("failing job" in record.getMessage() for record in caplog.records if record.levelno == logging.ERROR)
+
+
+async def test_cancel_background_tasks_stops_pending_tasks() -> None:
+    task = spawn(_wait_forever(), name="long job")
+
+    await cancel_background_tasks()
+
+    assert task.cancelled()
+
+
+def _group(*, heterogeneous: bool) -> VirtualDlnaDevice:
+    return VirtualDlnaDevice(
+        VirtualDeviceDefinition(
+            uuid="virtual-1",
+            name="Group",
+            member_uuids=["uuid:a", "uuid:b"],
+            capabilities_hash="hash",
+            metadata={"volume": {"min": 0, "max": 60, "step": 1}},
+            is_heterogeneous=heterogeneous,
+            member_capabilities={
+                "uuid:a": MemberCapabilityDict(volume_min=0, volume_max=60, volume_step=1, capability_hash="a"),
+                "uuid:b": MemberCapabilityDict(volume_min=0, volume_max=100, volume_step=1, capability_hash="b"),
+            },
+        )
+    )
+
+
+def _member(uuid: str, volume_max: int, current_volume: int) -> MagicMock:
+    member = MagicMock(spec=DlnaDevice)
+    member.uuid = uuid
+    member.volume_min = 0
+    member.volume_max = volume_max
+    member.GetVolume = AsyncMock(return_value=DotMap(CurrentVolume=current_volume))
+    return member
+
+
+async def test_group_exposes_a_plain_percentage_volume_range() -> None:
+    group = _group(heterogeneous=True)
+
+    assert (group.volume_min, group.volume_max, group.volume_step) == (0, 100, 1)
+
+
+async def test_group_volume_reads_back_what_was_set_on_mixed_range_members() -> None:
+    group = _group(heterogeneous=True)
+    members = [_member("uuid:a", 60, 30), _member("uuid:b", 100, 50)]
+    group._resolve_members = AsyncMock(return_value=(members, []))
+
+    volume = await group.GetVolume()
+
+    assert volume.CurrentVolume == 50
+
+
+async def test_paused_group_keeps_reporting_member_state() -> None:
+    group = _group(heterogeneous=False)
+    group._fan_out = AsyncMock(return_value=None)
+
+    await group.Play()
+    await group.Pause()
+
+    assert not group._must_hide_members_solo_playback_from_group_stats
+
+
+async def test_subscriber_added_during_device_lookup_does_not_kill_notify_loop() -> None:
+    manager = SubscribeManager()
+    manager.subscribers = {"uuid:a": [MagicMock()]}
+    manager.running = True
+    lookups = 0
+
+    async def lookup_that_adds_a_subscriber(uuid: str) -> None:
+        nonlocal lookups
+        lookups += 1
+        manager.subscribers.setdefault(f"uuid:new-{lookups}", [MagicMock()])
+        if lookups >= 3:
+            manager.running = False
+
+    with (
+        patch("sonoplay.plex.subscribe.get_device_by_uuid", lookup_that_adds_a_subscriber),
+        patch("sonoplay.plex.subscribe.settings", MagicMock(plex_notify_interval=0)),
+        patch.object(manager, "notify", AsyncMock()),
+    ):
+        await asyncio.wait_for(manager.start(), timeout=2)
+
+    assert lookups >= 3
+
+
+@pytest.fixture
+def restored_device_registry() -> Iterator[None]:
+    devices_before = list(devices)
+    gdm_before = dict(plexserver._gdm_by_uuid)
+    yield
+    devices[:] = devices_before
+    plexserver._gdm_by_uuid.clear()
+    plexserver._gdm_by_uuid.update(gdm_before)
+
+
+@pytest.mark.usefixtures("restored_device_registry")
+async def test_renderer_that_moved_replaces_its_stale_entry() -> None:
+    old = DlnaDevice("http://10.0.0.5:1400/description.xml")
+    old.uuid = "uuid:moved"
+    old.remove_self = AsyncMock(side_effect=lambda: devices.remove(old))
+    devices.append(old)
+    moved_location = "http://10.0.0.9:1400/description.xml"
+
+    async def discovered_data(self: DlnaDevice) -> None:
+        self.uuid = "uuid:moved"
+        self.name = "Kitchen"
+
+    with (
+        patch.object(DlnaDevice, "get_data", discovered_data),
+        patch.object(DlnaDevice, "loop_subscribe", AsyncMock()),
+        patch("sonoplay.plex.plexserver.adapter_by_device", AsyncMock(return_value=MagicMock())),
+        patch("sonoplay.plex.plexserver.settings", MagicMock()),
+        patch("sonoplay.plex.plexserver.PlexGDM", MagicMock()),
+    ):
+        await plexserver.on_new_dlna_device(moved_location)
+
+    old.remove_self.assert_awaited_once()
+    assert [device.location_url for device in devices if device.uuid == "uuid:moved"] == [moved_location]

@@ -6,6 +6,7 @@ import socket
 import time
 from typing import override
 
+from sonoplay.core.tasks import spawn
 from sonoplay.settings import settings
 from sonoplay.utils import DatagramTransportLike
 
@@ -64,7 +65,7 @@ class SsdpDiscoveryProtocol(asyncio.DatagramProtocol):
         self.transport = transport
         self.is_connected = True
         logger.info("dlna discover connected")
-        asyncio.create_task(self.send_loop())
+        spawn(self.send_loop(), name="ssdp search")
 
     async def send_loop(self) -> None:
         while self.is_connected and self.transport is not None:
@@ -85,7 +86,7 @@ class SsdpDiscoveryProtocol(asyncio.DatagramProtocol):
         location = device.get("location")
         if not location:
             return
-        asyncio.create_task(self._discover.on_new_device(location))
+        spawn(self._discover.on_new_device(location), name=f"ssdp device {location}")
 
     @override
     def error_received(self, exc: Exception) -> None:
@@ -182,7 +183,7 @@ class DlnaDiscover:
 
     async def discover(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
         if settings.location_url is not None and len(settings.location_url) > 0:
-            asyncio.create_task(self._location_url_retry_loop(), name="location_url_retry")
+            spawn(self._location_url_retry_loop(), name="location_url_retry")
             return
         self.init_socket()
         if loop is None:

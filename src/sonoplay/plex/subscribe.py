@@ -174,10 +174,13 @@ class SubscribeManager:
     async def notify_server(self) -> None:
         target_devices: list[DlnaDevice | VirtualDlnaDevice] = list(devices)
         target_devices.extend(list_virtual_devices())
-        await asyncio.gather(
+        results = await asyncio.gather(
             *[self.notify_server_device(device) for device in target_devices],
             return_exceptions=True,
         )
+        for device, result in zip(target_devices, results, strict=True):
+            if isinstance(result, Exception):
+                logger.warning("notify server for %s failed: %r", device.name, result)
 
     async def notify_server_device(self, device: DlnaDevice | VirtualDlnaDevice, force: bool = False) -> None:
         subs = self.subscribers.get(device.uuid, [])
@@ -276,7 +279,7 @@ class SubscribeManager:
             try:
                 target_devices = []
                 none_uuids = []
-                for u, subs in self.subscribers.items():
+                for u, subs in list(self.subscribers.items()):
                     if subs:
                         d = await get_device_by_uuid(u)
                         if d is not None:
@@ -296,8 +299,8 @@ class SubscribeManager:
                     wait_tasks, timeout=wait_timeout, return_when=asyncio.FIRST_COMPLETED
                 )
                 await self._cancel_leftover_event_waiters(pending)
-            except asyncio.exceptions.TimeoutError:
-                pass
+            except Exception:
+                logger.exception("subscribe loop failed while waiting for device events")
             try:
                 await self.notify()
             except Exception as e:

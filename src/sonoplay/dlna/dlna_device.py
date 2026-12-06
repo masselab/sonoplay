@@ -16,6 +16,7 @@ from dotmap import DotMap
 if TYPE_CHECKING:
     pass
 
+from sonoplay.core.tasks import spawn_on
 from sonoplay.dlna.device_events import announce_device_disconnected
 from sonoplay.dlna.discover import guess_local_ip
 from sonoplay.dlna.quirks import get_device_quirks
@@ -331,10 +332,7 @@ class DlnaDeviceService:
                     logger.warning(
                         "remove device %s due to %d connection errors", self.device.name, self.device.repeat_error_count
                     )
-                    if asyncio.get_running_loop() == self.device.loop:
-                        asyncio.create_task(self.device.remove_self())
-                    else:
-                        asyncio.run_coroutine_threadsafe(self.device.remove_self(), self.device.loop)
+                    spawn_on(self.device.loop, self.device.remove_self(), name=f"remove {self.device.name}")
                 raise
             except ServerErrorException as e:
                 if attempt < MAX_RETRIES:
@@ -693,7 +691,10 @@ class DlnaDevice:
                     timeout_sec=effective_timeout,
                     force=True,
                 )
-                if subscribed and last_error is not None:
+                if not subscribed:
+                    await asyncio.sleep(min(effective_timeout, SUBSCRIBE_RETRY_AFTER_ERROR_SECONDS))
+                    continue
+                if last_error is not None:
                     logger.info("dlna %s subscribe loop recovered", self.name)
                     last_error = None
                 await asyncio.sleep(effective_timeout // 2)

@@ -85,7 +85,8 @@ known-first-party = ["sonoplay"]
 "typing_extensions.cast" = { msg = "Avoid typing_extensions.cast; narrow types safely instead." }
 
 [tool.pyrefly]
-project-includes = ["src"]
+project-includes = ["."]
+project-excludes = ["tests"]
 search-path = ["src"]
 python-version = "3.13"
 preset = "strict"

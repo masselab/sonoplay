@@ -1,7 +1,8 @@
 import logging
 
 from sonoplay.dlna.dlna_device import DlnaDevice, get_physical_device_by_uuid
-from sonoplay.dlna.virtual.devices import VirtualDlnaDevice, get_virtual_device_by_uuid
+from sonoplay.dlna.virtual.devices import VirtualDlnaDevice
+from sonoplay.dlna.virtual.registry import get_virtual_device_by_uuid
 
 logger = logging.getLogger(__name__)
 

@@ -271,6 +271,7 @@ async def _read_store() -> list[VirtualDeviceDefDict]:
             quarantine_corrupt_file(path)
             return []
         if not isinstance(loaded, list):
+            quarantine_corrupt_file(path)
             return []
         definitions: list[VirtualDeviceDefDict] = []
         for entry in loaded:
@@ -396,7 +397,7 @@ class VirtualDlnaDevice:
                 continue
             active_ids.add(adapter.dlna.uuid)
             current = self._attached_adapters.get(adapter.dlna.uuid)
-            if current is not adapter:
+            if current is not adapter or adapter.virtual_controller() is not self:
                 adapter.attach_virtual_controller(self)
                 self._attached_adapters[adapter.dlna.uuid] = adapter
         self._detach_adapters_no_longer_active(active_ids)

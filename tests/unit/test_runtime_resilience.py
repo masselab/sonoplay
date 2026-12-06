@@ -123,29 +123,67 @@ def restored_device_registry() -> Iterator[None]:
     plexserver._gdm_by_uuid.update(gdm_before)
 
 
-@pytest.mark.usefixtures("restored_device_registry")
-async def test_renderer_that_moved_replaces_its_stale_entry() -> None:
-    old = DlnaDevice("http://10.0.0.5:1400/description.xml")
-    old.uuid = "uuid:moved"
-    old.remove_self = AsyncMock(side_effect=lambda: devices.remove(old))
-    devices.append(old)
-    moved_location = "http://10.0.0.9:1400/description.xml"
+async def _discovered_kitchen(self: DlnaDevice) -> None:
+    self.uuid = "uuid:moved"
+    self.name = "Kitchen"
 
-    async def discovered_data(self: DlnaDevice) -> None:
-        self.uuid = "uuid:moved"
-        self.name = "Kitchen"
 
+async def _discover_kitchen_at(location: str, *, old_location_answers: bool) -> None:
     with (
-        patch.object(DlnaDevice, "get_data", discovered_data),
+        patch.object(DlnaDevice, "get_data", _discovered_kitchen),
         patch.object(DlnaDevice, "loop_subscribe", AsyncMock()),
+        patch("sonoplay.plex.plexserver._answers_at_its_location", AsyncMock(return_value=old_location_answers)),
         patch("sonoplay.plex.plexserver.adapter_by_device", AsyncMock(return_value=MagicMock())),
         patch("sonoplay.plex.plexserver.settings", MagicMock()),
         patch("sonoplay.plex.plexserver.PlexGDM", MagicMock()),
     ):
-        await plexserver.on_new_dlna_device(moved_location)
+        await plexserver.on_new_dlna_device(location)
+
+
+def _registered_kitchen(location: str) -> DlnaDevice:
+    old = DlnaDevice(location)
+    old.uuid = "uuid:moved"
+    old.remove_self = AsyncMock(side_effect=lambda: devices.remove(old))
+    devices.append(old)
+    return old
+
+
+@pytest.mark.usefixtures("restored_device_registry")
+async def test_renderer_that_moved_replaces_its_stale_entry() -> None:
+    old = _registered_kitchen("http://10.0.0.5:1400/description.xml")
+    moved_location = "http://10.0.0.9:1400/description.xml"
+
+    await _discover_kitchen_at(moved_location, old_location_answers=False)
 
     old.remove_self.assert_awaited_once()
     assert [device.location_url for device in devices if device.uuid == "uuid:moved"] == [moved_location]
+
+
+@pytest.mark.usefixtures("restored_device_registry")
+async def test_renderer_announcing_a_second_live_location_keeps_its_session() -> None:
+    old = _registered_kitchen("http://10.0.0.5:1400/description.xml")
+
+    await _discover_kitchen_at("http://172.17.0.1:1400/description.xml", old_location_answers=True)
+
+    old.remove_self.assert_not_awaited()
+    assert [device for device in devices if device.uuid == "uuid:moved"] == [old]
+
+
+async def test_group_reclaims_a_member_another_group_released() -> None:
+    first = _group(heterogeneous=False)
+    second = _group(heterogeneous=False)
+    member = PlexDlnaAdapter.__new__(PlexDlnaAdapter)
+    member.dlna = MagicMock(uuid="uuid:a")
+    member._virtual_controller_ref = None
+    member._controlled_by_virtual_device = False
+
+    first._ensure_control([member])
+    second._ensure_control([member])
+    second._release_all_control()
+    first._ensure_control([member])
+
+    assert member.virtual_controller() is first
+    assert member._controlled_by_virtual_device
 
 
 def test_closed_dlna_state_never_restarts_its_polling_thread() -> None:

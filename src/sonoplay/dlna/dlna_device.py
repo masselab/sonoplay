@@ -145,12 +145,13 @@ devices: list["DlnaDevice"] = []
 devices_lock = asyncio.Lock()
 
 
-async def add_device(device: "DlnaDevice") -> None:
+async def add_device(device: "DlnaDevice") -> bool:
     async with devices_lock:
         for existing in devices:
             if existing.uuid == device.uuid:
-                return
+                return False
         devices.append(device)
+        return True
 
 
 async def remove_device(uuid: str) -> bool:

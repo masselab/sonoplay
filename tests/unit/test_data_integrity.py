@@ -97,3 +97,16 @@ async def test_deleting_a_group_releases_its_members(isolated_registry: Path, mo
 
     member.detach_virtual_controller.assert_called_once_with(device)
     assert _stored_json(isolated_registry) == []
+
+
+def test_corrupt_data_file_that_cannot_be_moved_still_loads_as_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "data.json").write_text("{")
+
+    def refuse(*_: str | Path) -> None:
+        raise PermissionError("read-only volume")
+
+    monkeypatch.setattr("sonoplay.settings.os.replace", refuse)
+
+    assert _settings_in(tmp_path).load_data() == {}

@@ -34,7 +34,10 @@ def test_debug_output_redacts_plex_tokens_in_urls_mappings_and_tracebacks():
         print(access_output, end="")
     """
     result = subprocess.run(
-        [sys.executable, "-c", textwrap.dedent(script)], check=True, capture_output=True, text=True,
+        [sys.executable, "-c", textwrap.dedent(script)],
+        check=True,
+        capture_output=True,
+        text=True,
     )
     for token in ("queue-token", "mapping-token", "exception-token", "access-token"):
         assert token not in result.stdout

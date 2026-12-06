@@ -18,7 +18,7 @@ SSDP_SEARCH_TARGETS = [
     "ssdp:all",
     "upnp:rootdevice",
     "urn:schemas-upnp-org:device:MediaRenderer:1",
-    "urn:schemas-upnp-org:service:AVTransport:1"
+    "urn:schemas-upnp-org:service:AVTransport:1",
 ]
 
 
@@ -30,11 +30,11 @@ def build_msearch(st: str) -> str:
     params = [
         "M-SEARCH * HTTP/1.1",
         f"HOST: {SSDP_BROADCAST_ADDR}:{SSDP_BROADCAST_PORT}",
-        "MAN: \"ssdp:discover\"",
+        'MAN: "ssdp:discover"',
         "MX: 2",
         f"ST: {st}",
         "",
-        ""
+        "",
     ]
     return "\r\n".join(params)
 
@@ -51,7 +51,6 @@ def guess_local_ip() -> str:
 
 
 class SsdpDiscoveryProtocol(asyncio.DatagramProtocol):
-
     def __init__(self, discover: "DlnaDiscover") -> None:
         self._discover = discover
         self.transport: DatagramTransportLike | None = None
@@ -71,22 +70,19 @@ class SsdpDiscoveryProtocol(asyncio.DatagramProtocol):
         while self.is_connected and self.transport is not None:
             for st in SSDP_SEARCH_TARGETS:
                 msg = build_msearch(st)
-                self.transport.sendto(msg.encode("UTF-8"),
-                                      (SSDP_BROADCAST_ADDR, SSDP_BROADCAST_PORT))
+                self.transport.sendto(msg.encode("UTF-8"), (SSDP_BROADCAST_ADDR, SSDP_BROADCAST_PORT))
                 await asyncio.sleep(0)
             await asyncio.sleep(SEND_INTERVAL_SECS)
 
     @override
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
         try:
-            info = [a.split(":", 1)
-                    for a in data.decode("UTF-8").split("\r\n")[1:]]
-            device = dict([(a[0].strip().lower(), a[1].strip())
-                           for a in info if len(a) >= 2])
+            info = [a.split(":", 1) for a in data.decode("UTF-8").split("\r\n")[1:]]
+            device = dict([(a[0].strip().lower(), a[1].strip()) for a in info if len(a) >= 2])
         except (UnicodeDecodeError, ValueError) as e:
             logger.debug("SSDP parse error from %s: %s", addr, e)
             return
-        location = device.get('location')
+        location = device.get("location")
         if not location:
             return
         asyncio.create_task(self._discover.on_new_device(location))
@@ -107,7 +103,6 @@ def get_protocol(discover: "DlnaDiscover") -> Callable[[], SsdpDiscoveryProtocol
 
 
 class DlnaDiscover:
-
     def __init__(self, new_device_callback: Callable[[str], Awaitable[None]]) -> None:
         self.new_device_callback = new_device_callback
         self.protocol: SsdpDiscoveryProtocol | None = None
@@ -117,8 +112,9 @@ class DlnaDiscover:
 
     def _cleanup_recently_seen(self) -> None:
         now = time.time()
-        expired = [loc for loc, ts in self._recently_seen_locations.items()
-                   if (now - ts) >= RECENTLY_SEEN_THROTTLE_SECS * 2]
+        expired = [
+            loc for loc, ts in self._recently_seen_locations.items() if (now - ts) >= RECENTLY_SEEN_THROTTLE_SECS * 2
+        ]
         for loc in expired:
             del self._recently_seen_locations[loc]
 
@@ -156,15 +152,21 @@ class DlnaDiscover:
         try:
             if local_ip != "0.0.0.0":
                 self.socket.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(local_ip))
-                self.socket.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
-                                       socket.inet_aton(SSDP_BROADCAST_ADDR) + socket.inet_aton(local_ip))
+                self.socket.setsockopt(
+                    socket.IPPROTO_IP,
+                    socket.IP_ADD_MEMBERSHIP,
+                    socket.inet_aton(SSDP_BROADCAST_ADDR) + socket.inet_aton(local_ip),
+                )
                 logger.info("dlna discover using local ip %s", local_ip)
             else:
                 raise ValueError("no routable local ip detected")
         except Exception as e:
             logger.warning("dlna discover set iface failed %s: %s", local_ip, e)
-            self.socket.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
-                                   socket.inet_aton(SSDP_BROADCAST_ADDR) + socket.inet_aton('0.0.0.0'))
+            self.socket.setsockopt(
+                socket.IPPROTO_IP,
+                socket.IP_ADD_MEMBERSHIP,
+                socket.inet_aton(SSDP_BROADCAST_ADDR) + socket.inet_aton("0.0.0.0"),
+            )
 
         self.socket.setblocking(False)
 

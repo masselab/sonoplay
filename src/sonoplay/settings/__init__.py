@@ -23,6 +23,7 @@ from sonoplay.settings.datastore import (
 
 logger = logging.getLogger(__name__)
 
+
 def _dump_json_to_disk[V: JsonValue](file: TextIO, data: Mapping[str, V]) -> None:
     json.dump(data, file, indent=4)
     file.flush()
@@ -40,8 +41,7 @@ def atomic_write_json[V: JsonValue](path: Path, data: Mapping[str, V]) -> None:
         os.replace(sibling_temp_path, path)
     except PermissionError:
         logger.warning(
-            "Cannot create temp file for atomic write in %s "
-            "(permission denied). Falling back to direct write.",
+            "Cannot create temp file for atomic write in %s (permission denied). Falling back to direct write.",
             path.parent,
         )
         with open(path, mode="w") as f:
@@ -101,7 +101,7 @@ class Settings(BaseSettings):
 
     def dlna_name_alias(self, uuid: str, name: str, ip: str) -> str:
         data = self.load_data()
-        alias = data.get(uuid, {}).get('alias', None)
+        alias = data.get(uuid, {}).get("alias", None)
         if alias is not None:
             return str(alias)
         if not settings.aliases:
@@ -117,7 +117,7 @@ class Settings(BaseSettings):
         with data_file_lock:
             data = self.load_data()
             info = data.get(uuid, {})
-            info['alias'] = alias
+            info["alias"] = alias
             data[uuid] = info
             self.save_data(data)
 
@@ -157,7 +157,7 @@ class Settings(BaseSettings):
         with data_file_lock:
             d = self.load_data()
             info = d.get(uuid, {})
-            info['token'] = token
+            info["token"] = token
             d[uuid] = info
             self.save_data(d)
 
@@ -192,7 +192,7 @@ class Settings(BaseSettings):
             if isinstance(raw_stats, dict):
                 merged.update(raw_stats)
             mutator(merged)
-            info['stats'] = merged
+            info["stats"] = merged
             data[uuid] = info
             self.save_data(data)
 
@@ -203,21 +203,24 @@ class Settings(BaseSettings):
                     stats[key] = value.isoformat()
                 else:
                     stats[key] = value
+
         self._mutate_device_stats(uuid, mutator)
 
     def increment_play_count(self, uuid: str) -> None:
         def mutator(stats: JsonObject) -> None:
-            play_count = stats.get('play_count', 0)
-            stats['play_count'] = (play_count if isinstance(play_count, int) else 0) + 1
-            stats['status'] = 'playing'
-            stats['last_seen'] = datetime.now(UTC).isoformat()
+            play_count = stats.get("play_count", 0)
+            stats["play_count"] = (play_count if isinstance(play_count, int) else 0) + 1
+            stats["status"] = "playing"
+            stats["last_seen"] = datetime.now(UTC).isoformat()
+
         self._mutate_device_stats(uuid, mutator)
 
     def add_play_duration_ms(self, uuid: str, delta_ms: int) -> None:
         def mutator(stats: JsonObject) -> None:
-            play_duration = stats.get('play_duration_ms', 0)
-            stats['play_duration_ms'] = (play_duration if isinstance(play_duration, int) else 0) + max(0, delta_ms)
-            stats['last_seen'] = datetime.now(UTC).isoformat()
+            play_duration = stats.get("play_duration_ms", 0)
+            stats["play_duration_ms"] = (play_duration if isinstance(play_duration, int) else 0) + max(0, delta_ms)
+            stats["last_seen"] = datetime.now(UTC).isoformat()
+
         self._mutate_device_stats(uuid, mutator)
 
     def mark_device_status(self, uuid: str, status: str) -> None:

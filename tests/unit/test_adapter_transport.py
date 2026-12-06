@@ -38,8 +38,9 @@ def loading_adapter(monkeypatch: pytest.MonkeyPatch, uninitialized_adapter: Plex
 
 
 def test_premature_stopped_with_target_uri_keeps_uri_confirmation(loading_adapter):
-    loading_adapter.state_changed_callback(DotMap(
-        state="STOPPED", current_uri=NEW_URI, old={"state": "TRANSITIONING", "current_uri": OLD_URI}))
+    loading_adapter.state_changed_callback(
+        DotMap(state="STOPPED", current_uri=NEW_URI, old={"state": "TRANSITIONING", "current_uri": OLD_URI})
+    )
     assert loading_adapter._active_operation_uri_confirmed
 
     loading_adapter.state_changed_callback(DotMap(state="PLAYING", old={"state": "TRANSITIONING"}))
@@ -48,16 +49,17 @@ def test_premature_stopped_with_target_uri_keeps_uri_confirmation(loading_adapte
 
 
 def test_premature_stopped_for_another_uri_confirms_nothing(loading_adapter):
-    loading_adapter.state_changed_callback(DotMap(
-        state="STOPPED", current_uri=OLD_URI, old={"state": "TRANSITIONING"}))
+    loading_adapter.state_changed_callback(DotMap(state="STOPPED", current_uri=OLD_URI, old={"state": "TRANSITIONING"}))
     assert not loading_adapter._active_operation_uri_confirmed
 
 
 def test_poll_still_playing_previous_track_does_not_confirm_track_switch(loading_adapter):
     poll_started_before_set_uri = DotMap(
-        current_uri=OLD_URI, state="PLAYING", old={"current_uri": None, "state": "TRANSITIONING"})
+        current_uri=OLD_URI, state="PLAYING", old={"current_uri": None, "state": "TRANSITIONING"}
+    )
     poll_sees_new_uri_still_loading = DotMap(
-        current_uri=NEW_URI, state="TRANSITIONING", old={"current_uri": OLD_URI, "state": "PLAYING"})
+        current_uri=NEW_URI, state="TRANSITIONING", old={"current_uri": OLD_URI, "state": "PLAYING"}
+    )
     new_track_starts = DotMap(state="PLAYING", old={"state": "TRANSITIONING"})
 
     loading_adapter.state_changed_callback(poll_started_before_set_uri)

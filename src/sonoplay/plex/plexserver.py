@@ -252,7 +252,8 @@ async def on_new_dlna_device(location_url: str) -> None:
         if not same_rejection_logged_on_recent_ssdp_announcement:
             logger.log(
                 logging.INFO if isinstance(exc, NotARendererError) else logging.WARNING,
-                "ignoring UPnP device at %s: %s" if isinstance(exc, NotARendererError)
+                "ignoring UPnP device at %s: %s"
+                if isinstance(exc, NotARendererError)
                 else "failed to init dlna device from %s: %s",
                 location_url,
                 message,
@@ -288,8 +289,8 @@ def _count_user_configured_devices() -> int:
             continue
         if uuid.startswith("__"):
             continue
-        token = entry.get('token')
-        alias = entry.get('alias')
+        token = entry.get("token")
+        alias = entry.get("alias")
         if token or alias:
             count += 1
     return count
@@ -327,37 +328,36 @@ async def build_response(
         device = await get_device_by_uuid(target_uuid)
     if device is None:
         if headers is None:
-            headers = {
-                'Accept': '*/*',
-                'Connection': 'keep-alive',
-                'Accept-Language': 'en'}
+            headers = {"Accept": "*/*", "Connection": "keep-alive", "Accept-Language": "en"}
             if target_uuid is not None:
-                headers['X-Plex-Client-Identifier'] = target_uuid
+                headers["X-Plex-Client-Identifier"] = target_uuid
     elif headers is None:
         headers = plex_server_response_headers(device)
-    return Response(content=content,
-                    status_code=status_code,
-                    headers=headers)
+    return Response(content=content, status_code=status_code, headers=headers)
 
 
 def _apply_stored_audio_settings() -> None:
     stored = settings.datastore.get_audio_settings()
-    object.__setattr__(settings, 'audio_transcode_threshold_kbps',
-                       stored.get("bitrate_kbps") if stored.get("bitrate_kbps") else None)
-    object.__setattr__(settings, 'audio_transcode_max_sample_rate_hz',
-                       stored.get("sample_rate_hz") if stored.get("sample_rate_hz") else None)
-    logger.info("audio settings loaded: bitrate=%s kbps, sample_rate=%s Hz",
-                stored.get("bitrate_kbps"), stored.get("sample_rate_hz"))
+    object.__setattr__(
+        settings, "audio_transcode_threshold_kbps", stored.get("bitrate_kbps") if stored.get("bitrate_kbps") else None
+    )
+    object.__setattr__(
+        settings,
+        "audio_transcode_max_sample_rate_hz",
+        stored.get("sample_rate_hz") if stored.get("sample_rate_hz") else None,
+    )
+    logger.info(
+        "audio settings loaded: bitrate=%s kbps, sample_rate=%s Hz",
+        stored.get("bitrate_kbps"),
+        stored.get("sample_rate_hz"),
+    )
 
 
 async def on_startup() -> None:
     apply_log_level(settings.log_level)
     logging.getLogger("uvicorn.access").addFilter(SuppressNoisyHTTPLogsFilter())
     _apply_stored_audio_settings()
-    timeout = aiohttp.ClientTimeout(
-        total=settings.http_timeout_default,
-        connect=settings.http_timeout_connect
-    )
+    timeout = aiohttp.ClientTimeout(total=settings.http_timeout_default, connect=settings.http_timeout_connect)
     g.http = aiohttp.ClientSession(timeout=timeout)
     await dlna_discover.discover()
     asyncio.create_task(sub_man.start())
@@ -393,12 +393,9 @@ async def health() -> HealthResponseDict:
     return {
         "status": "ok",
         "uptime_seconds": int(time.time() - _startup_time) if _startup_time else 0,
-        "devices": {
-            "physical": len(devices),
-            "virtual": len(virtual_devs)
-        },
+        "devices": {"physical": len(devices), "virtual": len(virtual_devs)},
         "subscribers": sum(len(subs) for subs in sub_man.subscribers.values()),
-        "version": VERSION
+        "version": VERSION,
     }
 
 
@@ -446,10 +443,7 @@ async def link_page(request: Request) -> Response:
     return templates.TemplateResponse(
         request,
         "discovered_devices.html",
-        {
-            'onboarding_enabled': settings.enable_onboarding_wizard,
-            'active_page': 'devices'
-        }
+        {"onboarding_enabled": settings.enable_onboarding_wizard, "active_page": "devices"},
     )
 
 
@@ -483,10 +477,7 @@ async def virtual_devices_page(request: Request) -> Response:
     return templates.TemplateResponse(
         request,
         "virtual_devices.html",
-        {
-            "onboarding_enabled": settings.enable_onboarding_wizard,
-            "active_page": "groups"
-        }
+        {"onboarding_enabled": settings.enable_onboarding_wizard, "active_page": "groups"},
     )
 
 
@@ -507,12 +498,7 @@ async def api_get_onboarding_state() -> OnboardingApiResponseDict:
     stored_devices = len(settings.datastore.get_all_device_uuids())
     user_configured_devices = _count_user_configured_devices()
     virtual_device_count = len(list_virtual_devices())
-    eligible = (
-        enabled
-        and not state.get("completed")
-        and user_configured_devices == 0
-        and virtual_device_count == 0
-    )
+    eligible = enabled and not state.get("completed") and user_configured_devices == 0 and virtual_device_count == 0
     return {
         "enabled": enabled,
         "completed": state["completed"],
@@ -539,7 +525,7 @@ async def api_update_onboarding_state(payload: OnboardingStateUpdate) -> Onboard
     settings.datastore.set_onboarding_state(
         completed=payload.completed,
         steps=payload.steps if payload.steps is not None else None,
-        completed_at=completed_at
+        completed_at=completed_at,
     )
 
     state = settings.datastore.get_onboarding_state()
@@ -567,23 +553,23 @@ async def api_update_onboarding_state(payload: OnboardingStateUpdate) -> Onboard
 
 def _audio_slider_presets_for_ui() -> AudioPresetsDict:
     return {
-            "bitrate": [
-                {"value": 0, "label": "Disabled", "description": "No bitrate limit"},
-                {"value": 320, "label": "320 kbps", "description": "High-quality MP3"},
-                {"value": 500, "label": "500 kbps", "description": "Safe for all DLNA"},
-                {"value": 1000, "label": "1000 kbps", "description": "High-res lossy"},
-                {"value": 1500, "label": "1500 kbps", "description": "CD quality safe (default)"},
-                {"value": 3000, "label": "3000 kbps", "description": "Hi-Res audio"},
-                {"value": 5000, "label": "5000 kbps", "description": "Studio quality"},
-            ],
-            "sample_rate": [
-                {"value": 0, "label": "Disabled", "description": "No sample rate limit"},
-                {"value": 44100, "label": "44.1 kHz", "description": "CD quality"},
-                {"value": 48000, "label": "48 kHz", "description": "Sonos max (default)"},
-                {"value": 96000, "label": "96 kHz", "description": "Hi-Res"},
-                {"value": 192000, "label": "192 kHz", "description": "Studio quality"},
-            ]
-        }
+        "bitrate": [
+            {"value": 0, "label": "Disabled", "description": "No bitrate limit"},
+            {"value": 320, "label": "320 kbps", "description": "High-quality MP3"},
+            {"value": 500, "label": "500 kbps", "description": "Safe for all DLNA"},
+            {"value": 1000, "label": "1000 kbps", "description": "High-res lossy"},
+            {"value": 1500, "label": "1500 kbps", "description": "CD quality safe (default)"},
+            {"value": 3000, "label": "3000 kbps", "description": "Hi-Res audio"},
+            {"value": 5000, "label": "5000 kbps", "description": "Studio quality"},
+        ],
+        "sample_rate": [
+            {"value": 0, "label": "Disabled", "description": "No sample rate limit"},
+            {"value": 44100, "label": "44.1 kHz", "description": "CD quality"},
+            {"value": 48000, "label": "48 kHz", "description": "Sonos max (default)"},
+            {"value": 96000, "label": "96 kHz", "description": "Hi-Res"},
+            {"value": 192000, "label": "192 kHz", "description": "Studio quality"},
+        ],
+    }
 
 
 @s.get("/api/audio-settings")
@@ -598,10 +584,7 @@ async def api_get_audio_settings() -> AudioSettingsResponseDict:
 
 @s.post("/api/audio-settings")
 async def api_update_audio_settings(payload: AudioSettingsUpdate) -> AudioSettingsUpdateResponseDict:
-    settings.datastore.set_audio_settings(
-        bitrate_kbps=payload.bitrate_kbps,
-        sample_rate_hz=payload.sample_rate_hz
-    )
+    settings.datastore.set_audio_settings(bitrate_kbps=payload.bitrate_kbps, sample_rate_hz=payload.sample_rate_hz)
 
     _apply_stored_audio_settings()
     stored = settings.datastore.get_audio_settings()
@@ -664,65 +647,64 @@ async def api_devices(request: Request) -> ApiDevicesResponseDict:
 
         if adapter.plex_lib and adapter.plex_lib.address:
             plex_client = {
-                'protocol': adapter.plex_lib.protocol,
-                'address': adapter.plex_lib.address,
-                'port': adapter.plex_lib.port,
-                'machine_id': adapter.plex_lib.machine_id
+                "protocol": adapter.plex_lib.protocol,
+                "address": adapter.plex_lib.address,
+                "port": adapter.plex_lib.port,
+                "machine_id": adapter.plex_lib.machine_id,
             }
 
         if adapter.current_track_info:
             track = adapter.current_track_info
             current_track = {
-                'title': getattr(track, 'title', None),
-                'artist': getattr(track, 'grandparentTitle', None),
-                'album': getattr(track, 'parentTitle', None),
-                'duration': getattr(track, 'duration', None),
-                'key': getattr(track, 'key', None),
-                'ratingKey': getattr(track, 'ratingKey', None),
-                'grandparentKey': getattr(track, 'grandparentKey', None),
-                'parentKey': getattr(track, 'parentKey', None),
-                'grandparentRatingKey': getattr(track, 'grandparentRatingKey', None),
-                'parentRatingKey': getattr(track, 'parentRatingKey', None),
+                "title": getattr(track, "title", None),
+                "artist": getattr(track, "grandparentTitle", None),
+                "album": getattr(track, "parentTitle", None),
+                "duration": getattr(track, "duration", None),
+                "key": getattr(track, "key", None),
+                "ratingKey": getattr(track, "ratingKey", None),
+                "grandparentKey": getattr(track, "grandparentKey", None),
+                "parentKey": getattr(track, "parentKey", None),
+                "grandparentRatingKey": getattr(track, "grandparentRatingKey", None),
+                "parentRatingKey": getattr(track, "parentRatingKey", None),
             }
 
             plex_lib = adapter.plex_lib
             if plex_lib and plex_lib.protocol and plex_lib.address:
-                track_key = getattr(track, 'key', None)
+                track_key = getattr(track, "key", None)
                 if track_key and plex_lib.machine_id:
-                    current_track['plex_web_url'] = f"{plex_lib.protocol}://{plex_lib.address}:{plex_lib.port}/web/index.html#!/server/{plex_lib.machine_id}/details?key={track_key}"
+                    current_track["plex_web_url"] = (
+                        f"{plex_lib.protocol}://{plex_lib.address}:{plex_lib.port}/web/index.html#!/server/{plex_lib.machine_id}/details?key={track_key}"
+                    )
 
-                for attr in ['thumb', 'art', 'grandparentThumb', 'parentThumb']:
+                for attr in ["thumb", "art", "grandparentThumb", "parentThumb"]:
                     artwork_path = getattr(track, attr, None)
                     if artwork_path:
                         artwork_urls.append(plex_lib.build_url(artwork_path, token=True))
 
         device_data: ApiDeviceEntryDict = {
-            'uuid': d.uuid,
-            'name': d.name,
-            'ip': d.ip,
-            'model': d.model,
-            'binded': adapter.plex_bind_token is not None,
-            'status': stats['status'],
-            'play_count': stats['play_count'],
-            'play_duration_ms': stats['play_duration_ms'],
-            'current_session_ms': stats['current_session_ms'],
-            'elapsed_ms': adapter.state.elapsed or 0,
-            'current_track': current_track,
-            'artwork_urls': artwork_urls,
-            'plex_client': plex_client,
+            "uuid": d.uuid,
+            "name": d.name,
+            "ip": d.ip,
+            "model": d.model,
+            "binded": adapter.plex_bind_token is not None,
+            "status": stats["status"],
+            "play_count": stats["play_count"],
+            "play_duration_ms": stats["play_duration_ms"],
+            "current_session_ms": stats["current_session_ms"],
+            "elapsed_ms": adapter.state.elapsed or 0,
+            "current_track": current_track,
+            "artwork_urls": artwork_urls,
+            "plex_client": plex_client,
         }
 
-        if not device_data['binded']:
+        if not device_data["binded"]:
             pin, pin_id = await pin_login.get_pin(d)
-            device_data['pin'] = pin
-            device_data['pin_id'] = pin_id
+            device_data["pin"] = pin
+            device_data["pin_id"] = pin_id
 
         devices_list.append(device_data)
 
-    return {
-        "devices": devices_list,
-        "total_devices": len(devices_list)
-    }
+    return {"devices": devices_list, "total_devices": len(devices_list)}
 
 
 async def _verify_link_with_plex_tv(
@@ -734,8 +716,7 @@ async def _verify_link_with_plex_tv(
         return None
     try:
         async with g.http.get(
-            f"https://plex.tv/devices/{device.uuid}",
-            headers={"X-Plex-Token": adapter.plex_bind_token}
+            f"https://plex.tv/devices/{device.uuid}", headers={"X-Plex-Token": adapter.plex_bind_token}
         ) as response:
             if response.status == 200:
                 return {"status": "linked", "message": "Device is currently linked"}
@@ -765,14 +746,14 @@ async def link_device(
         raise HTTPException(404, f"device not found {uuid}")
     adapter = await adapter_by_device(device)
 
-    if check_status == 'true':
+    if check_status == "true":
         link_status = await _verify_link_with_plex_tv(device, adapter, uuid)
         if link_status is not None:
             return link_status
         pin, new_pin_id = await pin_login.get_pin(device)
         return {"status": "not_linked", "pin": pin, "pin_id": new_pin_id, "message": "Device is not linked"}
 
-    if relink == 'true':
+    if relink == "true":
         settings.set_token_for_uuid(uuid, None)
         pin_login.clear_pin_cache(uuid)
         pin, new_pin_id = await pin_login.get_pin(device)
@@ -819,15 +800,17 @@ async def dlna_subscribe(request: Request, uuid: str) -> str:
 
 
 @s.get("/player/playback/playMedia")
-async def play_media(request: Request,
-                     commandID: int,
-                     containerKey: str,
-                     key: str,
-                     offset: int = 0,
-                     paused: bool = False,
-                     type_: str = Query("music", alias="type"),
-                     target_uuid: str = Header(None, alias="x-plex-target-client-identifier"),
-                     client_uuid: str = Header(None, alias="x-plex-client-identifier")):
+async def play_media(
+    request: Request,
+    commandID: int,
+    containerKey: str,
+    key: str,
+    offset: int = 0,
+    paused: bool = False,
+    type_: str = Query("music", alias="type"),
+    target_uuid: str = Header(None, alias="x-plex-target-client-identifier"),
+    client_uuid: str = Header(None, alias="x-plex-client-identifier"),
+):
     require_valid_uuid(target_uuid)
     await guess_host_ip(request)
     sub_man.update_command_id(target_uuid, client_uuid, commandID)
@@ -843,11 +826,13 @@ async def play_media(request: Request,
 
 
 @s.get("/player/playback/refreshPlayQueue")
-async def refresh_play_queue(request: Request,
-                             commandID: int,
-                             playQueueID: int,
-                             target_uuid: str = Header(None, alias="x-plex-target-client-identifier"),
-                             client_uuid: str = Header(None, alias="x-plex-client-identifier")):
+async def refresh_play_queue(
+    request: Request,
+    commandID: int,
+    playQueueID: int,
+    target_uuid: str = Header(None, alias="x-plex-target-client-identifier"),
+    client_uuid: str = Header(None, alias="x-plex-client-identifier"),
+):
     require_valid_uuid(target_uuid)
     sub_man.update_command_id(target_uuid, client_uuid, commandID)
     device = await get_device_by_uuid(target_uuid)
@@ -859,10 +844,12 @@ async def refresh_play_queue(request: Request,
 
 
 @s.get("/player/playback/play")
-async def play(commandID: int,
-               type_: str = Query("music", alias="type"),
-               target_uuid: str = Header(None, alias="x-plex-target-client-identifier"),
-               client_uuid: str = Header(None, alias="x-plex-client-identifier")):
+async def play(
+    commandID: int,
+    type_: str = Query("music", alias="type"),
+    target_uuid: str = Header(None, alias="x-plex-target-client-identifier"),
+    client_uuid: str = Header(None, alias="x-plex-client-identifier"),
+):
     require_valid_uuid(target_uuid)
     sub_man.update_command_id(target_uuid, client_uuid, commandID)
     device = await get_device_by_uuid(target_uuid)
@@ -877,10 +864,12 @@ async def play(commandID: int,
 
 
 @s.get("/player/playback/pause")
-async def pause(commandID: int,
-                type_: str = Query("music", alias="type"),
-                target_uuid: str = Header(None, alias="x-plex-target-client-identifier"),
-                client_uuid: str = Header(None, alias="x-plex-client-identifier")):
+async def pause(
+    commandID: int,
+    type_: str = Query("music", alias="type"),
+    target_uuid: str = Header(None, alias="x-plex-target-client-identifier"),
+    client_uuid: str = Header(None, alias="x-plex-client-identifier"),
+):
     require_valid_uuid(target_uuid)
     sub_man.update_command_id(target_uuid, client_uuid, commandID)
     device = await get_device_by_uuid(target_uuid)
@@ -893,11 +882,13 @@ async def pause(commandID: int,
 
 
 @s.get("/player/playback/stop")
-async def stop(request: Request,
-               commandID: int,
-               type_: str = Query("music", alias="type"),
-               target_uuid: str = Header(None, alias="x-plex-target-client-identifier"),
-               client_uuid: str = Header(None, alias="x-plex-client-identifier")):
+async def stop(
+    request: Request,
+    commandID: int,
+    type_: str = Query("music", alias="type"),
+    target_uuid: str = Header(None, alias="x-plex-target-client-identifier"),
+    client_uuid: str = Header(None, alias="x-plex-client-identifier"),
+):
     require_valid_uuid(target_uuid)
     await guess_host_ip(request)
     sub_man.update_command_id(target_uuid, client_uuid, commandID)
@@ -911,10 +902,12 @@ async def stop(request: Request,
 
 
 @s.get("/player/playback/skipNext")
-async def next_(commandID: int,
-                type_: str = Query("music", alias="type"),
-                target_uuid: str = Header(None, alias="x-plex-target-client-identifier"),
-                client_uuid: str = Header(None, alias="x-plex-client-identifier")):
+async def next_(
+    commandID: int,
+    type_: str = Query("music", alias="type"),
+    target_uuid: str = Header(None, alias="x-plex-target-client-identifier"),
+    client_uuid: str = Header(None, alias="x-plex-client-identifier"),
+):
     require_valid_uuid(target_uuid)
     sub_man.update_command_id(target_uuid, client_uuid, commandID)
     if type_ == "music":
@@ -927,10 +920,12 @@ async def next_(commandID: int,
 
 
 @s.get("/player/playback/skipPrevious")
-async def prev(commandID: int,
-               type_: str = Query("music", alias="type"),
-               target_uuid: str = Header(None, alias="x-plex-target-client-identifier"),
-               client_uuid: str = Header(None, alias="x-plex-client-identifier")):
+async def prev(
+    commandID: int,
+    type_: str = Query("music", alias="type"),
+    target_uuid: str = Header(None, alias="x-plex-target-client-identifier"),
+    client_uuid: str = Header(None, alias="x-plex-client-identifier"),
+):
     require_valid_uuid(target_uuid)
     sub_man.update_command_id(target_uuid, client_uuid, commandID)
     if type_ == "music":
@@ -943,11 +938,13 @@ async def prev(commandID: int,
 
 
 @s.get("/player/playback/seekTo")
-async def seek(commandID: int,
-               offset: int,
-               type_: str = Query("music", alias="type"),
-               target_uuid: str = Header(None, alias="x-plex-target-client-identifier"),
-               client_uuid: str = Header(None, alias="x-plex-client-identifier")):
+async def seek(
+    commandID: int,
+    offset: int,
+    type_: str = Query("music", alias="type"),
+    target_uuid: str = Header(None, alias="x-plex-target-client-identifier"),
+    client_uuid: str = Header(None, alias="x-plex-client-identifier"),
+):
     require_valid_uuid(target_uuid)
     sub_man.update_command_id(target_uuid, client_uuid, commandID)
     if type_ == "music":
@@ -960,11 +957,13 @@ async def seek(commandID: int,
 
 
 @s.get("/player/playback/skipTo")
-async def skip_to(commandID: int,
-                  key: str,
-                  type_: str = Query("music", alias="type"),
-                  target_uuid: str = Header(None, alias="x-plex-target-client-identifier"),
-                  client_uuid: str = Header(None, alias="x-plex-client-identifier")):
+async def skip_to(
+    commandID: int,
+    key: str,
+    type_: str = Query("music", alias="type"),
+    target_uuid: str = Header(None, alias="x-plex-target-client-identifier"),
+    client_uuid: str = Header(None, alias="x-plex-client-identifier"),
+):
     require_valid_uuid(target_uuid)
     sub_man.update_command_id(target_uuid, client_uuid, commandID)
     if type_ == "music":
@@ -988,7 +987,7 @@ async def set_parameters(
 ) -> Response:
     require_valid_uuid(target_uuid)
     sub_man.update_command_id(target_uuid, client_uuid, commandID)
-    if type_ == 'music':
+    if type_ == "music":
         device = await get_device_by_uuid(target_uuid)
         if device is None:
             raise HTTPException(404, f"device not found {target_uuid}")
@@ -1005,12 +1004,15 @@ async def set_parameters(
 _poll_lock = asyncio.Lock()
 _waiting_poll_count = 0
 
+
 @s.get("/player/timeline/poll")
-async def timeline_poll(request: Request,
-                        commandID: int,
-                        wait: int = 0,
-                        target_uuid: str = Header(None, alias="x-plex-target-client-identifier"),
-                        client_uuid: str = Header(None, alias="x-plex-client-identifier")):
+async def timeline_poll(
+    request: Request,
+    commandID: int,
+    wait: int = 0,
+    target_uuid: str = Header(None, alias="x-plex-target-client-identifier"),
+    client_uuid: str = Header(None, alias="x-plex-client-identifier"),
+):
     require_valid_uuid(target_uuid)
     global _waiting_poll_count
     async with _poll_lock:
@@ -1035,9 +1037,7 @@ async def timeline_poll(request: Request,
         if wait == 1:
             with suppress(TimeoutError):
                 async with asyncio.timeout(settings.plex_notify_interval * 20):
-                    await adapter.wait_for_event(
-                        interesting_fields=["state", "volume", "current_uri", "elapsed_jump"]
-                    )
+                    await adapter.wait_for_event(interesting_fields=["state", "volume", "current_uri", "elapsed_jump"])
         max_poll_wait_iterations = 5
         poll_iterations = 0
         msg = await sub_man.msg_for_device(device)
@@ -1086,10 +1086,12 @@ async def subscribe(
 
 
 @s.get("/player/timeline/unsubscribe")
-async def unsubscribe(request: Request,
-                      commandID: int,
-                      target_uuid: str = Header(None, alias="x-plex-target-client-identifier"),
-                      client_uuid: str = Header(None, alias="x-plex-client-identifier")):
+async def unsubscribe(
+    request: Request,
+    commandID: int,
+    target_uuid: str = Header(None, alias="x-plex-target-client-identifier"),
+    client_uuid: str = Header(None, alias="x-plex-client-identifier"),
+):
     require_valid_uuid(target_uuid)
     await guess_host_ip(request)
     sub_man.update_command_id(target_uuid, client_uuid, commandID)
@@ -1106,12 +1108,14 @@ async def resources(request: Request, target_uuid: str = Header(None, alias="x-p
         raise HTTPException(404, f"no device {target_uuid}")
     logger.debug("resource for %s", device.name)
     res = "<MediaContainer>"
-    res += f'<Player title="{xml_escape(device.name, quote=True)}" protocol="plex" protocolVersion="1" ' \
-           f'protocolCapabilities="timeline,playback,playqueues" ' \
-           f'machineIdentifier="{device.uuid}" product="{device.model}" ' \
-           f'platform="{settings.platform}" ' \
-           f'platformVersion="{settings.platform_version}" ' \
-           f'version="{settings.version}" deviceClass="stb"/>'
+    res += (
+        f'<Player title="{xml_escape(device.name, quote=True)}" protocol="plex" protocolVersion="1" '
+        f'protocolCapabilities="timeline,playback,playqueues" '
+        f'machineIdentifier="{device.uuid}" product="{device.model}" '
+        f'platform="{settings.platform}" '
+        f'platformVersion="{settings.platform_version}" '
+        f'version="{settings.version}" deviceClass="stb"/>'
+    )
     res += "</MediaContainer>"
     return await build_response(res, device=device)
 
@@ -1121,7 +1125,7 @@ async def mirror(target_uuid: str = Header(None, alias="x-plex-target-client-ide
     require_valid_uuid(target_uuid)
     device = await get_device_by_uuid(target_uuid)
     if device is None:
-        raise HTTPException(404, f'device not found {target_uuid}')
+        raise HTTPException(404, f"device not found {target_uuid}")
     return await build_response("", target_uuid=target_uuid)
 
 

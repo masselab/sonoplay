@@ -10,8 +10,9 @@ from sonoplay.utils import PlexDeviceLike, g, pms_header, xml2dict
 
 logger = logging.getLogger(__name__)
 
-PINS = 'https://plex.tv/api/v2/pins'
-CHECKPINS = 'https://plex.tv/api/v2/pins/{pin_id}'
+PINS = "https://plex.tv/api/v2/pins"
+CHECKPINS = "https://plex.tv/api/v2/pins/{pin_id}"
+
 
 class PinCacheEntry(TypedDict):
     pin: str
@@ -36,7 +37,7 @@ def cleanup_expired_pins() -> int:
     expired_uuids = []
 
     for uuid, cached in _pin_cache.items():
-        expires = cached.get('expires')
+        expires = cached.get("expires")
         if expires and _as_aware_datetime(expires) <= now:
             expired_uuids.append(uuid)
 
@@ -47,7 +48,7 @@ def cleanup_expired_pins() -> int:
 
 
 def _evict_least_recently_added() -> None:
-    oldest_uuid = min(_pin_cache.items(), key=lambda entry: entry[1].get('added', 0))[0]
+    oldest_uuid = min(_pin_cache.items(), key=lambda entry: entry[1].get("added", 0))[0]
     del _pin_cache[oldest_uuid]
 
 
@@ -66,8 +67,8 @@ def evict_if_needed() -> int:
 
 def _cached_unexpired_pin(device_uuid: str, now: datetime) -> tuple[str, str] | None:
     cached = _pin_cache.get(device_uuid)
-    if cached is not None and cached['expires'] > now:
-        return cached['pin'], cached['pin_id']
+    if cached is not None and cached["expires"] > now:
+        return cached["pin"], cached["pin_id"]
     return None
 
 
@@ -84,14 +85,14 @@ async def get_pin(device: PlexDeviceLike) -> tuple[str, str]:
         async with g.http.post(PINS, headers=pms_header(device), timeout=timeout) as p:
             p.raise_for_status()
             d = xml2dict(await p.text())
-            pin_code = d.pin['@code']
-            pin_id = d.pin['@id']
+            pin_code = d.pin["@code"]
+            pin_id = d.pin["@id"]
 
             _pin_cache[device.uuid] = {
-                'pin': pin_code,
-                'pin_id': pin_id,
-                'expires': now + PIN_CACHE_DURATION,
-                'added': time.time()
+                "pin": pin_code,
+                "pin_id": pin_id,
+                "expires": now + PIN_CACHE_DURATION,
+                "added": time.time(),
             }
 
             return pin_code, pin_id
@@ -116,7 +117,7 @@ async def check_pin(pin_id: str | int, device: PlexDeviceLike) -> str | None:
                 return None
             p.raise_for_status()
             d = xml2dict(await p.text())
-            return d.pin['@authToken']
+            return d.pin["@authToken"]
     except TimeoutError:
         logger.warning("Timeout checking PIN with plex.tv for %s", device.name)
         return None

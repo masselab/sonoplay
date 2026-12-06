@@ -16,27 +16,33 @@ from sonoplay.utils import g, pms_header, subscriber_send_headers
 
 logger = logging.getLogger(__name__)
 
-TIMELINE_STOPPED = '<MediaContainer commandID="{command_id}">' \
-                   '<Timeline type="music" state="stopped"/>' \
-                   '<Timeline type="video" state="stopped"/>' \
-                   '<Timeline type="photo" state="stopped"/>' \
-                   '</MediaContainer>'
+TIMELINE_STOPPED = (
+    '<MediaContainer commandID="{command_id}">'
+    '<Timeline type="music" state="stopped"/>'
+    '<Timeline type="video" state="stopped"/>'
+    '<Timeline type="photo" state="stopped"/>'
+    "</MediaContainer>"
+)
 
 
-TIMELINE_DISCONNECTED = '<MediaContainer commandID="{command_id}" disconnected="1">' \
-                        '<Timeline type="music" state="stopped"/>' \
-                        '<Timeline type="video" state="stopped"/>' \
-                        '<Timeline type="photo" state="stopped"/>' \
-                        '</MediaContainer>'
+TIMELINE_DISCONNECTED = (
+    '<MediaContainer commandID="{command_id}" disconnected="1">'
+    '<Timeline type="music" state="stopped"/>'
+    '<Timeline type="video" state="stopped"/>'
+    '<Timeline type="photo" state="stopped"/>'
+    "</MediaContainer>"
+)
 
 
 STALE_SUBSCRIBER_CLEANUP_INTERVAL_SECONDS = 60
 
-CONTROLLABLE = 'playPause,stop,volume,shuffle,repeat,seekTo,skipPrevious,skipNext,stepBack,stepForward'
+CONTROLLABLE = "playPause,stop,volume,shuffle,repeat,seekTo,skipPrevious,skipNext,stepBack,stepForward"
 
-TIMELINE_PLAYING = '<MediaContainer commandID="{command_id}"><Timeline controllable="' + CONTROLLABLE + '" ' \
-                   'type="music" {parameters}/><Timeline type="video" state="stopped"/><Timeline type="photo" ' \
-                   'state="stopped"/></MediaContainer> '
+TIMELINE_PLAYING = (
+    '<MediaContainer commandID="{command_id}"><Timeline controllable="' + CONTROLLABLE + '" '
+    'type="music" {parameters}/><Timeline type="video" state="stopped"/><Timeline type="photo" '
+    'state="stopped"/></MediaContainer> '
+)
 
 
 def format_timeline_state(state: AdapterStateDict) -> str:
@@ -69,7 +75,7 @@ class SubscribeManager:
             subs = self.subscribers.get(target_uuid, [])
             stale = []
             for sub in subs:
-                last_seen = getattr(sub, 'last_seen', None)
+                last_seen = getattr(sub, "last_seen", None)
                 if last_seen is None or (now - last_seen) > ttl:
                     stale.append(sub)
 
@@ -107,7 +113,7 @@ class SubscribeManager:
         self._cleanup_task = asyncio.create_task(self._cleanup_loop())
 
     async def stop_cleanup_task(self) -> None:
-        if hasattr(self, '_cleanup_task') and self._cleanup_task:
+        if hasattr(self, "_cleanup_task") and self._cleanup_task:
             self._cleanup_task.cancel()
             try:
                 await self._cleanup_task
@@ -141,13 +147,9 @@ class SubscribeManager:
                     sub.last_seen = now
                     sub.reset_backoff()
 
-    async def add_subscriber(self,
-                       target_uuid: str,
-                       client_uuid: str,
-                       host: str,
-                       port: int,
-                       protocol: str = "http",
-                       command_id: int = 0) -> None:
+    async def add_subscriber(
+        self, target_uuid: str, client_uuid: str, host: str, port: int, protocol: str = "http", command_id: int = 0
+    ) -> None:
         logger.info("add sub %s to %s", client_uuid, target_uuid)
         s = self.get_subscriber(target_uuid, client_uuid)
         if s is not None:
@@ -193,7 +195,7 @@ class SubscribeManager:
             return
         self.last_server_notify_state[device.uuid] = adapter.plex_state
         pms_state = await adapter.get_pms_state()
-        if not pms_state or pms_state.get('state', None) is None:
+        if not pms_state or pms_state.get("state", None) is None:
             return
         params: dict[str, str | int] = {k: v for k, v in pms_state.items() if isinstance(v, (str, int))}
         params.update(pms_header(device))
@@ -232,7 +234,7 @@ class SubscribeManager:
         ):
             return TIMELINE_STOPPED
         state = await adapter.get_state()
-        if not state or state.get('state', None) is None:
+        if not state or state.get("state", None) is None:
             return TIMELINE_STOPPED
         return format_timeline_state(state)
 
@@ -290,9 +292,9 @@ class SubscribeManager:
                 for device in target_devices:
                     adapter = await adapter_by_device(device)
                     wait_tasks.append(asyncio.create_task(adapter.wait_for_event()))
-                done, pending = await asyncio.wait(wait_tasks,
-                                                   timeout=wait_timeout,
-                                                   return_when=asyncio.FIRST_COMPLETED)
+                done, pending = await asyncio.wait(
+                    wait_tasks, timeout=wait_timeout, return_when=asyncio.FIRST_COMPLETED
+                )
                 await self._cancel_leftover_event_waiters(pending)
             except asyncio.exceptions.TimeoutError:
                 pass
@@ -303,7 +305,6 @@ class SubscribeManager:
 
 
 class Subscriber:
-
     BACKOFF_DELAYS: tuple[float, ...] = (2.0, 4.0, 8.0, 15.0, 30.0)
 
     def __init__(

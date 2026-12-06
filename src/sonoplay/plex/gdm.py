@@ -16,7 +16,6 @@ GDM_PORT = 32412
 
 
 class GdmClientProtocol(asyncio.DatagramProtocol):
-
     def __init__(self, gdm: "PlexGDM") -> None:
         self._gdm = gdm
         self.transport: DatagramTransportLike | None = None
@@ -29,8 +28,9 @@ class GdmClientProtocol(asyncio.DatagramProtocol):
             raise TypeError(f"Expected datagram transport, got {type(transport).__name__}")
         self.transport = transport
         self.is_connected = True
-        self.transport.sendto(f"HELLO * HTTP/1.0\n{self._gdm.client_data}".encode(),
-                              (GDM_MULTICAST_ADDR, GDM_MULTICAST_PORT))
+        self.transport.sendto(
+            f"HELLO * HTTP/1.0\n{self._gdm.client_data}".encode(), (GDM_MULTICAST_ADDR, GDM_MULTICAST_PORT)
+        )
 
     @override
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
@@ -41,7 +41,7 @@ class GdmClientProtocol(asyncio.DatagramProtocol):
                 return
             try:
                 msg = f"HTTP/1.0 200 OK\n{self._gdm.client_data}"
-                self.transport.sendto(msg.encode('utf8'), addr)
+                self.transport.sendto(msg.encode("utf8"), addr)
             except Exception as e:
                 logger.warning("unable to send client message: %s", e)
 
@@ -61,7 +61,6 @@ def get_protocol(gdm: "PlexGDM") -> Callable[[], GdmClientProtocol]:
 
 
 class PlexGDM:
-
     def __init__(self, device: PlexDeviceLike) -> None:
         self.server_port = settings.http_port
         self.socket: socket.socket | None = None
@@ -80,7 +79,7 @@ class PlexGDM:
             "Protocol-Capabilities": "timeline,playback,playqueues",
             "Version": settings.platform_version,
             "Resource-Identifier": self.device.uuid,
-            "Device-Class": "stb"
+            "Device-Class": "stb",
         }
         client_data = ""
         for key, value in data.items():
@@ -98,8 +97,11 @@ class PlexGDM:
 
             self.socket.bind(("", GDM_PORT))
             self.socket.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
-            self.socket.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton(GDM_MULTICAST_ADDR) +
-                                   socket.inet_aton('0.0.0.0'))
+            self.socket.setsockopt(
+                socket.IPPROTO_IP,
+                socket.IP_ADD_MEMBERSHIP,
+                socket.inet_aton(GDM_MULTICAST_ADDR) + socket.inet_aton("0.0.0.0"),
+            )
             self.socket.setblocking(False)
         except Exception:
             if self.socket:

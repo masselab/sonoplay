@@ -7,20 +7,20 @@ YAMAHA_GET_POSITION_INFO_WITH_RAW_AMPERSAND_IN_TRACK_URI = (
     '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
     's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
     '<u:GetPositionInfoResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">'
-    '<Track>1</Track><TrackDuration>0:04:14</TrackDuration>'
-    f'<TrackURI>{STREAM_URL}</TrackURI>'
-    '<RelTime>0:00:10</RelTime>'
-    '</u:GetPositionInfoResponse></s:Body></s:Envelope>'
+    "<Track>1</Track><TrackDuration>0:04:14</TrackDuration>"
+    f"<TrackURI>{STREAM_URL}</TrackURI>"
+    "<RelTime>0:00:10</RelTime>"
+    "</u:GetPositionInfoResponse></s:Body></s:Envelope>"
 )
 
 NOTIFY_WITH_ONCE_ESCAPED_URL_IN_LAST_CHANGE = (
     '<?xml version="1.0"?><e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">'
-    '<e:property><LastChange>'
+    "<e:property><LastChange>"
     '&lt;Event xmlns="urn:schemas-upnp-org:metadata-1-0/AVT/"&gt;&lt;InstanceID val="0"&gt;'
     '&lt;TransportState val="PLAYING"/&gt;'
     f'&lt;AVTransportURI val="{STREAM_URL.replace("&", "&amp;")}"/&gt;'
-    '&lt;/InstanceID&gt;&lt;/Event&gt;'
-    '</LastChange></e:property></e:propertyset>'
+    "&lt;/InstanceID&gt;&lt;/Event&gt;"
+    "</LastChange></e:property></e:propertyset>"
 ).encode()
 
 
@@ -48,6 +48,5 @@ def test_xml2dict_parses_soap_response_with_raw_ampersands_once_escaped():
 def test_cdata_and_comments_keep_literal_ampersands():
     text = f"<!-- retained & literal --> <![CDATA[\n{STREAM_URL}]]> {STREAM_URL}"
     assert escape_bare_ampersands(text) == (
-        f"<!-- retained & literal --> <![CDATA[\n{STREAM_URL}]]> "
-        + STREAM_URL.replace("&", "&amp;")
+        f"<!-- retained & literal --> <![CDATA[\n{STREAM_URL}]]> " + STREAM_URL.replace("&", "&amp;")
     )

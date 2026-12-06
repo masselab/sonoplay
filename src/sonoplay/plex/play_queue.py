@@ -19,7 +19,7 @@ UNLIMITED = math.inf
 
 MIN_QUEUE_GAP = 25
 
-DEFAULT_TRANSCODE_CLIENT_IDENTIFIER = 'sonoplay-default'
+DEFAULT_TRANSCODE_CLIENT_IDENTIFIER = "sonoplay-default"
 SONOS_PLAYABLE_UNIVERSAL_TRANSCODE_PATH = "/audio/:/transcode/universal/start.mp3"
 
 
@@ -41,7 +41,6 @@ class TrackInfoDict(TypedDict):
 
 
 class PlayQueue:
-
     def __init__(self, container_key: str, plex_lib: "PlexLib") -> None:
         self.container_key = container_key
         self.plex_lib = plex_lib
@@ -59,7 +58,7 @@ class PlayQueue:
             logger.debug("get queue %s", url)
             async with g.http.get(url, headers=self.plex_lib.request_headers(accept_json=True)) as res:
                 res.raise_for_status()
-                self.info = DotMap((await res.json())['MediaContainer'])
+                self.info = DotMap((await res.json())["MediaContainer"])
                 for idx, track in enumerate(await self.available_tracks()):
                     if track.playQueueItemID == await self.selected_item_id():
                         self.start_offset = await self.selected_offset() - idx
@@ -77,13 +76,13 @@ class PlayQueue:
         logger.debug("refresh queue from %s", url)
         async with g.http.get(url, headers=self.plex_lib.request_headers(accept_json=True)) as res:
             res.raise_for_status()
-            info = DotMap((await res.json())['MediaContainer'])
+            info = DotMap((await res.json())["MediaContainer"])
             logger.debug(
                 "refresh queue raw selected id/offset %s %s total %s metadata %s",
                 info.playQueueSelectedItemID,
                 info.playQueueSelectedItemOffset,
                 info.playQueueTotalCount,
-                len(info.Metadata)
+                len(info.Metadata),
             )
             found = 0
             new_available_offset = None
@@ -103,11 +102,13 @@ class PlayQueue:
             logger.debug(
                 "refreshed queue mapping oldOffset %s -> %s localStart %s -> %s "
                 "newAvailableOffset %s rawSelectedOffset %s rawStartOffset %s",
-                old_selected_item_offset, selected_offset,
-                self.start_offset, start_offset,
+                old_selected_item_offset,
+                selected_offset,
+                self.start_offset,
+                start_offset,
                 new_available_offset,
                 info.playQueueSelectedItemOffset,
-                start_offset
+                start_offset,
             )
         info.playQueueSelectedItemID = old_selected_item_id
         info.playQueueSelectedItemOffset = selected_offset
@@ -181,14 +182,14 @@ class PlayQueue:
                 break
 
     def _transcode_client_identifier(self) -> str:
-        client_id = getattr(self.plex_lib, 'client_identifier', None)
-        if not client_id and hasattr(self.plex_lib, 'device') and self.plex_lib.device:
-            client_id = getattr(self.plex_lib.device, 'uuid', DEFAULT_TRANSCODE_CLIENT_IDENTIFIER)
+        client_id = getattr(self.plex_lib, "client_identifier", None)
+        if not client_id and hasattr(self.plex_lib, "device") and self.plex_lib.device:
+            client_id = getattr(self.plex_lib.device, "uuid", DEFAULT_TRANSCODE_CLIENT_IDENTIFIER)
         return client_id or DEFAULT_TRANSCODE_CLIENT_IDENTIFIER
 
     def build_transcode_url(self, track: DotMap) -> str:
         rating_key = track.ratingKey
-        path_with_slashes_encoded = quote(f'/library/metadata/{rating_key}', safe='')
+        path_with_slashes_encoded = quote(f"/library/metadata/{rating_key}", safe="")
         unique_transcode_session_id = f"sonoplay-{uuid.uuid4().hex[:8]}"
         client_id = self._transcode_client_identifier()
 
@@ -215,7 +216,7 @@ class PlayQueue:
 
     def url_for_track(self, track: DotMap, force_transcode: bool = False) -> str:
         if force_transcode:
-            logger.info("Using Plex transcode for high-bitrate track: %s", getattr(track, 'title', 'Unknown'))
+            logger.info("Using Plex transcode for high-bitrate track: %s", getattr(track, "title", "Unknown"))
             return self.build_transcode_url(track)
 
         return self._build_stream_url(track.Media[0].Part[0].key)
@@ -242,24 +243,24 @@ class PlayQueue:
     @staticmethod
     def _source_mime_type(track: DotMap) -> str:
         part = None
-        media = track.Media[0] if hasattr(track, 'Media') and track.Media else None
-        if media is not None and hasattr(media, 'Part') and media.Part:
+        media = track.Media[0] if hasattr(track, "Media") and track.Media else None
+        if media is not None and hasattr(media, "Part") and media.Part:
             part = media.Part[0]
-        container = getattr(part, 'container', None) or getattr(media, 'container', None)
+        container = getattr(part, "container", None) or getattr(media, "container", None)
         return mime_type_for_container(container)
 
     def metadata_for_track(self, track: DotMap, url: str, force_transcode: bool = False) -> str:
         served_mime_type = TRANSCODED_STREAM_MIME_TYPE if force_transcode else self._source_mime_type(track)
 
         metadata_samsung_renderers_require_for_set_av_transport_uri = build_didl_lite_metadata(
-            item_id=getattr(track, 'ratingKey', None),
-            title=getattr(track, 'title', None) or 'Unknown Title',
+            item_id=getattr(track, "ratingKey", None),
+            title=getattr(track, "title", None) or "Unknown Title",
             url=url,
             mime_type=served_mime_type,
-            artist=getattr(track, 'grandparentTitle', None),
-            album=getattr(track, 'parentTitle', None),
+            artist=getattr(track, "grandparentTitle", None),
+            album=getattr(track, "parentTitle", None),
             album_art_uri=self._album_art_uri_for_track(track),
-            duration_ms=getattr(track, 'duration', None),
+            duration_ms=getattr(track, "duration", None),
         )
         return metadata_samsung_renderers_require_for_set_av_transport_uri
 
@@ -271,15 +272,15 @@ class PlayQueue:
             return True
 
         try:
-            media = track.Media[0] if hasattr(track, 'Media') and track.Media else None
+            media = track.Media[0] if hasattr(track, "Media") and track.Media else None
             if not media:
                 return True
 
-            bitrate = getattr(media, 'bitrate', None)
+            bitrate = getattr(media, "bitrate", None)
             if bitrate and threshold_kbps and bitrate > threshold_kbps:
                 return False
 
-            sample_rate = getattr(media, 'audioSampleRate', None)
+            sample_rate = getattr(media, "audioSampleRate", None)
             if sample_rate and sample_limit_hz and sample_rate > sample_limit_hz:
                 return False
 
@@ -305,26 +306,26 @@ class PlayQueue:
         current_info = await self.get_info()
         url = URL(self.plex_lib.build_url(self.container_key))
         url = url.remove_query_params(["center", "includeBefore", "includeAfter"])
-        args: dict[str, int | str] = {'includeAfter': 0, 'includeBefore': 0}
+        args: dict[str, int | str] = {"includeAfter": 0, "includeBefore": 0}
         if after:
             last_offset = self.last_offset
             total = await self.total_count()
             if last_offset is None or self.start_offset is None or last_offset >= total - 1:
                 return False
-            args['includeAfter'] = 1
+            args["includeAfter"] = 1
             t = await self.track(self.start_offset + (await self.available_count()) - 1)
-            args['center'] = t.playQueueItemID
+            args["center"] = t.playQueueItemID
         else:
             if self.start_offset is None or self.start_offset <= 1:
                 return False
-            args['includeBefore'] = 1
+            args["includeBefore"] = 1
             t = await self.track(self.start_offset)
-            args['center'] = t.playQueueItemID
+            args["center"] = t.playQueueItemID
         url = url.include_query_params(**args)
         async with g.http.get(str(url), headers=self.plex_lib.request_headers(accept_json=True)) as res:
             res.raise_for_status()
-            info = DotMap((await res.json())['MediaContainer'])
-            new_items = list(getattr(info, 'Metadata', []))
+            info = DotMap((await res.json())["MediaContainer"])
+            new_items = list(getattr(info, "Metadata", []))
             if after:
                 current_info.Metadata += new_items
                 logger.debug("queue %s append %d items", self.container_key, len(new_items))
@@ -359,20 +360,19 @@ class PlayQueue:
         info_obj = await self.get_info()
         track = await self.selected_track()
         info: TrackInfoDict = {
-            'duration': track.duration,
-            'key': track.key,
-            'ratingKey': track.ratingKey,
-            'containerKey': f"/playQueues/{info_obj.playQueueID}",
-            'playQueueID': info_obj.playQueueID,
-            'playQueueVersion': info_obj.playQueueVersion,
-            'playQueueItemID': track.playQueueItemID,
-            'title': getattr(track, 'title', None),
-            'artist': getattr(track, 'grandparentTitle', None),
-            'album': getattr(track, 'parentTitle', None),
-            'thumb': getattr(track, 'thumb', None),
-            'art': getattr(track, 'art', None),
-            'grandparentThumb': getattr(track, 'grandparentThumb', None),
-            'parentThumb': getattr(track, 'parentThumb', None),
+            "duration": track.duration,
+            "key": track.key,
+            "ratingKey": track.ratingKey,
+            "containerKey": f"/playQueues/{info_obj.playQueueID}",
+            "playQueueID": info_obj.playQueueID,
+            "playQueueVersion": info_obj.playQueueVersion,
+            "playQueueItemID": track.playQueueItemID,
+            "title": getattr(track, "title", None),
+            "artist": getattr(track, "grandparentTitle", None),
+            "album": getattr(track, "parentTitle", None),
+            "thumb": getattr(track, "thumb", None),
+            "art": getattr(track, "art", None),
+            "grandparentThumb": getattr(track, "grandparentThumb", None),
+            "parentThumb": getattr(track, "parentThumb", None),
         }
         return info
-

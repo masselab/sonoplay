@@ -14,7 +14,7 @@ def test_unescape_apos():
 
 
 def test_unescape_quot():
-    assert 'say "hi"' == unescape_xml(b'say &quot;hi&quot;')
+    assert 'say "hi"' == unescape_xml(b"say &quot;hi&quot;")
 
 
 def test_unescape_all_entities():

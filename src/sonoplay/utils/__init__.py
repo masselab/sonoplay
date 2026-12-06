@@ -31,17 +31,17 @@ UPNP_AVT_SERVICE_TYPE = "urn:schemas-upnp-org:service:AVTransport:1"
 UPNP_RC_SERVICE_TYPE = "urn:schemas-upnp-org:service:RenderingControl:1"
 SOAP_FAULT_UPNP_ERROR_NAMESPACE = "urn:schemas-upnp-org:control-1-0"
 
-_UUID = r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
-_STANDARD_OR_VIRTUAL_DEVICE_UUID = rf'(?:virtual-)?{_UUID}'
-_SONOS_RINCON_ID = r'RINCON_[0-9A-F]{12,17}'
-_UUID_PREFIXED_DEVICE_ID = rf'uuid:{_UUID}'
-_OTHER_VENDOR_ALPHANUMERIC_DEVICE_ID = r'[A-Za-z0-9_-]{8,64}'
+_UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+_STANDARD_OR_VIRTUAL_DEVICE_UUID = rf"(?:virtual-)?{_UUID}"
+_SONOS_RINCON_ID = r"RINCON_[0-9A-F]{12,17}"
+_UUID_PREFIXED_DEVICE_ID = rf"uuid:{_UUID}"
+_OTHER_VENDOR_ALPHANUMERIC_DEVICE_ID = r"[A-Za-z0-9_-]{8,64}"
 DEVICE_ID_PATTERN = re.compile(
-    rf'^(?:{_STANDARD_OR_VIRTUAL_DEVICE_UUID}'
-    rf'|{_SONOS_RINCON_ID}'
-    rf'|{_UUID_PREFIXED_DEVICE_ID}'
-    rf'|{_OTHER_VENDOR_ALPHANUMERIC_DEVICE_ID})$',
-    re.IGNORECASE
+    rf"^(?:{_STANDARD_OR_VIRTUAL_DEVICE_UUID}"
+    rf"|{_SONOS_RINCON_ID}"
+    rf"|{_UUID_PREFIXED_DEVICE_ID}"
+    rf"|{_OTHER_VENDOR_ALPHANUMERIC_DEVICE_ID})$",
+    re.IGNORECASE,
 )
 
 UUID_PATTERN = DEVICE_ID_PATTERN
@@ -55,14 +55,10 @@ def is_valid_device_uuid(uuid: str | None) -> bool:
 
 def require_valid_uuid(uuid: str | None) -> None:
     if not is_valid_device_uuid(uuid):
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid UUID format"
-        )
+        raise HTTPException(status_code=400, detail="Invalid UUID format")
 
 
 class G:
-
     def __init__(self) -> None:
         self._http: aiohttp.ClientSession | None = None
 
@@ -89,17 +85,17 @@ def unescape_xml(xml: bytes) -> str:
     return unescape(xml.decode())
 
 
-_CDATA_OR_XML_COMMENT_KEPT_VERBATIM = r'(<!\[CDATA\[.*?\]\]>|<!--.*?-->)'
-_AMPERSAND_NOT_STARTING_AN_ENTITY = r'&(?!(?:amp|lt|gt|quot|apos|#[0-9]+|#x[0-9a-fA-F]+);)'
+_CDATA_OR_XML_COMMENT_KEPT_VERBATIM = r"(<!\[CDATA\[.*?\]\]>|<!--.*?-->)"
+_AMPERSAND_NOT_STARTING_AN_ENTITY = r"&(?!(?:amp|lt|gt|quot|apos|#[0-9]+|#x[0-9a-fA-F]+);)"
 _BARE_AMPERSAND_RE = re.compile(
-    f'{_CDATA_OR_XML_COMMENT_KEPT_VERBATIM}|{_AMPERSAND_NOT_STARTING_AN_ENTITY}',
+    f"{_CDATA_OR_XML_COMMENT_KEPT_VERBATIM}|{_AMPERSAND_NOT_STARTING_AN_ENTITY}",
     flags=re.DOTALL,
 )
 
 
 def _keep_verbatim_section_or_escape_ampersand(match: re.Match[str]) -> str:
     verbatim_section = match.group(1)
-    return verbatim_section or '&amp;'
+    return verbatim_section or "&amp;"
 
 
 def escape_bare_ampersands(xml: str) -> str:
@@ -109,16 +105,18 @@ def escape_bare_ampersands(xml: str) -> str:
 def xml2dict(xml: str | bytes) -> DotMap:
     if not isinstance(xml, str):
         xml = escape_bare_ampersands(unescape_xml(xml))
-    parsed = xmltodict.parse(xml,
-                             process_namespaces=True,
-                             namespaces={
-                                 UPNP_AVT_SERVICE_TYPE: None,
-                                 UPNP_RC_SERVICE_TYPE: None,
-                                 "http://schemas.xmlsoap.org/soap/envelope/": None,
-                                 "urn:schemas-upnp-org:event-1-0": None,
-                                 "urn:schemas-upnp-org:metadata-1-0/AVT/": None,
-                                 SOAP_FAULT_UPNP_ERROR_NAMESPACE: None,
-                             })
+    parsed = xmltodict.parse(
+        xml,
+        process_namespaces=True,
+        namespaces={
+            UPNP_AVT_SERVICE_TYPE: None,
+            UPNP_RC_SERVICE_TYPE: None,
+            "http://schemas.xmlsoap.org/soap/envelope/": None,
+            "urn:schemas-upnp-org:event-1-0": None,
+            "urn:schemas-upnp-org:metadata-1-0/AVT/": None,
+            SOAP_FAULT_UPNP_ERROR_NAMESPACE: None,
+        },
+    )
     return DotMap(parsed)
 
 
@@ -188,23 +186,19 @@ def build_didl_lite_metadata(
     creator_tag = f"<dc:creator>{esc(artist)}</dc:creator>" if artist else ""
     artist_tag = f"<upnp:artist>{esc(artist)}</upnp:artist>" if artist else ""
     album_tag = f"<upnp:album>{esc(album)}</upnp:album>" if album else ""
-    album_art_tag = (
-        f"<upnp:albumArtURI>{esc(album_art_uri)}</upnp:albumArtURI>"
-        if album_art_uri
-        else ""
-    )
+    album_art_tag = f"<upnp:albumArtURI>{esc(album_art_uri)}</upnp:albumArtURI>" if album_art_uri else ""
 
     return (
         '<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
         'xmlns:dc="http://purl.org/dc/elements/1.1/" '
         'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">'
         f'<item id="{esc(item_id) or "0"}" parentID="-1" restricted="1">'
-        f'<dc:title>{esc(title)}</dc:title>'
-        f'{creator_tag}{artist_tag}{album_tag}{album_art_tag}'
-        f'<upnp:class>{esc(upnp_class)}</upnp:class>'
+        f"<dc:title>{esc(title)}</dc:title>"
+        f"{creator_tag}{artist_tag}{album_tag}{album_art_tag}"
+        f"<upnp:class>{esc(upnp_class)}</upnp:class>"
         f'<res protocolInfo="http-get:*:{esc(mime_type)}:*"{duration_attr}>{esc(url)}</res>'
-        '</item>'
-        '</DIDL-Lite>'
+        "</item>"
+        "</DIDL-Lite>"
     )
 
 
@@ -214,56 +208,60 @@ def _base_plex_headers(device: PlexDeviceLike) -> dict[str, str]:
     device_header = settings.client_device or device_model
     device_name = getattr(device, "name", None) or settings.client_device_name or product
     headers: dict[str, str] = {
-        'X-Plex-Client-Identifier': device.uuid,
-        'X-Plex-Device': device_header,
-        'X-Plex-Device-Name': device_name,
-        'X-Plex-Platform': settings.platform,
-        'X-Plex-Platform-Version': settings.platform_version,
-        'X-Plex-Product': product,
-        'X-Plex-Version': settings.version,
-        'X-Plex-Model': device_model,
+        "X-Plex-Client-Identifier": device.uuid,
+        "X-Plex-Device": device_header,
+        "X-Plex-Device-Name": device_name,
+        "X-Plex-Platform": settings.platform,
+        "X-Plex-Platform-Version": settings.platform_version,
+        "X-Plex-Product": product,
+        "X-Plex-Version": settings.version,
+        "X-Plex-Model": device_model,
     }
     if settings.client_profile:
-        headers['X-Plex-Client-Profile-Name'] = settings.client_profile
+        headers["X-Plex-Client-Profile-Name"] = settings.client_profile
     return headers
 
 
 def pms_header(device: PlexDeviceLike) -> dict[str, str]:
     headers = _base_plex_headers(device)
-    headers['X-Plex-Provides'] = 'player,pubsub-player'
+    headers["X-Plex-Provides"] = "player,pubsub-player"
     return headers
 
 
 def plex_server_response_headers(device: PlexDeviceLike) -> dict[str, str]:
     headers = _base_plex_headers(device)
-    headers.update({
-        'Accept': '*/*',
-        'Connection': 'keep-alive',
-        'Accept-Language': 'en',
-        'X-Plex-Provides': 'player,pubsub-player',
-    })
+    headers.update(
+        {
+            "Accept": "*/*",
+            "Connection": "keep-alive",
+            "Accept-Language": "en",
+            "X-Plex-Provides": "player,pubsub-player",
+        }
+    )
     return headers
 
 
 def subscriber_send_headers(device: PlexDeviceLike) -> dict[str, str]:
     headers = _base_plex_headers(device)
-    headers.update({
-        'Content-Type': 'application/xml',
-        'Connection': 'Keep-Alive',
-        'Accept-Encoding': 'gzip, deflate',
-        'Accept-Language': 'en,*',
-    })
+    headers.update(
+        {
+            "Content-Type": "application/xml",
+            "Connection": "Keep-Alive",
+            "Accept-Encoding": "gzip, deflate",
+            "Accept-Language": "en,*",
+        }
+    )
     return headers
 
 
 def timeline_poll_headers(device: PlexDeviceLike) -> dict[str, str]:
     return {
-        'X-Plex-Client-Identifier': device.uuid,
-        'X-Plex-Protocol': '1.0',
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Max-Age': '1209600',
-        'Access-Control-Expose-Headers': 'X-Plex-Client-Identifier',
-        'Content-Type': 'text/xml;charset=utf-8'
+        "X-Plex-Client-Identifier": device.uuid,
+        "X-Plex-Protocol": "1.0",
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Max-Age": "1209600",
+        "Access-Control-Expose-Headers": "X-Plex-Client-Identifier",
+        "Content-Type": "text/xml;charset=utf-8",
     }
 
 
@@ -275,15 +273,15 @@ def extract_value[T: XmlValue](value: XmlValue, default: T | None = None) -> Xml
     if value is None:
         return default
     if isinstance(value, DotMap):
-        if '@val' in value:
-            return extract_value(value['@val'], default)
+        if "@val" in value:
+            return extract_value(value["@val"], default)
         values = list(value.values())
         if len(values) == 1:
             return extract_value(values[0], default)
         return default if default is not None else value
     if isinstance(value, dict):
-        if '@val' in value:
-            return extract_value(value['@val'], default)
+        if "@val" in value:
+            return extract_value(value["@val"], default)
         values = list(value.values())
         if len(values) == 1:
             return extract_value(values[0], default)

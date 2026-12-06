@@ -158,6 +158,4 @@ def test_metadata_album_art_uses_pms_address_override_even_if_lib_host_empty(mon
     queue = _make_queue(plex_lib=_make_plex_lib(protocol="", address="", port="32400", token="tok"))
     track = _track(thumb="/library/metadata/1/thumb/10")
     metadata = queue.metadata_for_track(track, "http://host/s.flac")
-    assert _extract_album_art_uri(metadata) == (
-        "http://10.0.0.5:32400/library/metadata/1/thumb/10?X-Plex-Token=tok"
-    )
+    assert _extract_album_art_uri(metadata) == ("http://10.0.0.5:32400/library/metadata/1/thumb/10?X-Plex-Token=tok")

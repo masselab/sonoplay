@@ -97,13 +97,9 @@ def _find_object_annotations(path: Path, source: str) -> list[str]:
                 if arg.annotation is None or _is_dunder_eq_other(node, arg):
                     continue
                 if _annotation_contains_object(arg.annotation):
-                    violations.append(
-                        f"{rel}:{arg.lineno}: `object` annotation on parameter `{arg.arg}` is forbidden"
-                    )
+                    violations.append(f"{rel}:{arg.lineno}: `object` annotation on parameter `{arg.arg}` is forbidden")
             if node.returns is not None and _annotation_contains_object(node.returns):
-                violations.append(
-                    f"{rel}:{node.lineno}: `object` return annotation on `{node.name}` is forbidden"
-                )
+                violations.append(f"{rel}:{node.lineno}: `object` return annotation on `{node.name}` is forbidden")
             _check_type_params(node.type_params, rel, violations)
         elif isinstance(node, ast.AnnAssign):
             if _annotation_contains_object(node.annotation):

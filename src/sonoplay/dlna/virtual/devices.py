@@ -484,7 +484,9 @@ class VirtualDlnaDevice:
             if self._suspended_member_uuids:
                 logger.info(
                     "virtual group %s: resuming %d suspended member(s) for %s",
-                    self.name, len(self._suspended_member_uuids), method_name
+                    self.name,
+                    len(self._suspended_member_uuids),
+                    method_name,
                 )
             self._suspended_member_uuids.clear()
             active_devices = resolved
@@ -492,8 +494,7 @@ class VirtualDlnaDevice:
             active_devices = self._filter_active_devices(resolved)
             if not active_devices:
                 logger.info(
-                    "virtual group %s: no active members available for %s; skipping command",
-                    self.name, method_name
+                    "virtual group %s: no active members available for %s; skipping command", self.name, method_name
                 )
                 return None
 
@@ -503,27 +504,28 @@ class VirtualDlnaDevice:
         self._ensure_control(member_adapters)
 
         with self._members_stop_tracking_own_stats(member_adapters):
+
             async def call_member_with_logging(device: "DlnaDevice") -> T:
                 logger.debug("virtual group %s: %s start for member %s", self.name, method_name, device.name)
                 try:
                     result = await call(device)
                     summary = self._summarize_result(result)
                     logger.debug(
-                        "virtual group %s: %s success for member %s -> %s",
-                        self.name, method_name, device.name, summary
+                        "virtual group %s: %s success for member %s -> %s", self.name, method_name, device.name, summary
                     )
                     return result
                 except Exception as exc:
                     logger.warning(
                         "virtual group %s: %s error for member %s: %s %s",
-                        self.name, method_name, device.name, exc.__class__.__name__, exc
+                        self.name,
+                        method_name,
+                        device.name,
+                        exc.__class__.__name__,
+                        exc,
                     )
                     raise
 
-            tasks = [
-                call_member_with_logging(device)
-                for device in active_devices
-            ]
+            tasks = [call_member_with_logging(device) for device in active_devices]
             results = await asyncio.gather(*tasks, return_exceptions=True)
             return _first_success_or_raise_last_exception(results)
 
@@ -542,10 +544,7 @@ class VirtualDlnaDevice:
         return None
 
     async def handle_member_stop_request(self, adapter: "PlexDlnaAdapter") -> None:
-        logger.debug(
-            "virtual group %s: ignoring stop request routed from member %s",
-            self.name, adapter.dlna.name
-        )
+        logger.debug("virtual group %s: ignoring stop request routed from member %s", self.name, adapter.dlna.name)
 
     async def SetAVTransportURI(
         self,
@@ -609,14 +608,15 @@ class VirtualDlnaDevice:
             elapsed_ms = getattr(adapter.state, "elapsed", 0) or 0
             logger.info(
                 "virtual group %s: stopping solo playback on %s before group start (elapsed=%dms)",
-                self.name, device.name, elapsed_ms
+                self.name,
+                device.name,
+                elapsed_ms,
             )
             try:
                 await adapter.stop(force=True)
             except Exception as exc:
                 logger.warning(
-                    "virtual group %s: failed to stop %s prior to group hand-off: %s",
-                    self.name, device.name, exc
+                    "virtual group %s: failed to stop %s prior to group hand-off: %s", self.name, device.name, exc
                 )
             await asyncio.sleep(SOLO_STOP_SETTLE_SECONDS)
 
@@ -663,9 +663,7 @@ class VirtualDlnaDevice:
         return True
 
     def _device_volume_for_group_volume(self, device: "DlnaDevice", volume_value: int) -> int:
-        heterogeneous_member_has_stored_capabilities = (
-            self.is_heterogeneous and device.uuid in self.member_capabilities
-        )
+        heterogeneous_member_has_stored_capabilities = self.is_heterogeneous and device.uuid in self.member_capabilities
         if heterogeneous_member_has_stored_capabilities:
             caps = self.member_capabilities[device.uuid]
             return map_volume_to_device(
@@ -753,8 +751,12 @@ class VirtualDlnaDevice:
             else:
                 state_val = "STOPPED"
 
-        if state_val == "STOPPED" and expected_uri and (
-            getattr(adapter, "_active_operation_id", 0) or getattr(adapter, "_active_operation_state_ready", False)
+        if (
+            state_val == "STOPPED"
+            and expected_uri
+            and (
+                getattr(adapter, "_active_operation_id", 0) or getattr(adapter, "_active_operation_state_ready", False)
+            )
         ):
             state_val = "PLAYING" if getattr(adapter, "_active_operation_state_confirmed", False) else "TRANSITIONING"
 
@@ -1128,6 +1130,7 @@ async def _stop_virtual_runtime(uuid_value: str, device: VirtualDlnaDevice | Non
             running_loop = getattr(adapter.state, "running_loop", None)
             looping_event = getattr(adapter.state, "looping_wait_event", None)
             if running_loop is not None and not running_loop.is_closed():
+
                 def _wake() -> None:
                     if looping_event is not None:
                         looping_event.set()

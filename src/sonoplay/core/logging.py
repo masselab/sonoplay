@@ -57,4 +57,3 @@ def configure_logging(level: str = "INFO") -> None:
     logging.getLogger("aiohttp").setLevel(logging.WARNING)
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
     logging.getLogger("asyncio").setLevel(logging.WARNING)
-

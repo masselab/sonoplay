@@ -154,7 +154,7 @@ async def test_subscriber_last_seen_refresh_and_ttl(make_fake_dlna: FakeDlnaFact
             patch("sonoplay.plex.subscribe.g._http", mock_http),
             patch("sonoplay.plex.subscribe.subscriber_send_headers", return_value={}),
         ):
-            await sub.send("<MediaContainer commandID=\"{command_id}\"/>", device)
+            await sub.send('<MediaContainer commandID="{command_id}"/>', device)
         assert sub.last_seen > stale_ts
         assert mgr.cleanup_stale_subscribers() == 0
 
@@ -192,18 +192,18 @@ async def test_subscriber_send_backoff_and_recovery(make_fake_dlna: FakeDlnaFact
         patch("sonoplay.plex.subscribe.subscriber_send_headers", return_value={}),
         patch("sonoplay.plex.subscribe.time.monotonic", side_effect=clock_readings),
     ):
-        await sub.send("<MediaContainer commandID=\"{command_id}\"/>", device)
+        await sub.send('<MediaContainer commandID="{command_id}"/>', device)
         assert sub.consecutive_errors == 1
         assert mgr.get_subscriber("target-1", "client-mobile") is sub
 
-        await sub.send("<MediaContainer commandID=\"{command_id}\"/>", device)
+        await sub.send('<MediaContainer commandID="{command_id}"/>', device)
         assert mock_http.post.call_count == 1
 
-        await sub.send("<MediaContainer commandID=\"{command_id}\"/>", device)
+        await sub.send('<MediaContainer commandID="{command_id}"/>', device)
         assert sub.consecutive_errors == 2
         assert mgr.get_subscriber("target-1", "client-mobile") is sub
 
-        await sub.send("<MediaContainer commandID=\"{command_id}\"/>", device)
+        await sub.send('<MediaContainer commandID="{command_id}"/>', device)
         assert sub.consecutive_errors == 0
         assert mock_http.post.call_count == 3
 

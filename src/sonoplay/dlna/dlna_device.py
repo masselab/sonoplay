@@ -33,9 +33,11 @@ from sonoplay.utils import (
 
 logger = logging.getLogger(__name__)
 
-PAYLOAD_FMT = '<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" ' \
-              's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:{action} xmlns:u="{urn}">' \
-              '{fields}</u:{action}></s:Body></s:Envelope>'
+PAYLOAD_FMT = (
+    '<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+    's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:{action} xmlns:u="{urn}">'
+    "{fields}</u:{action}></s:Body></s:Envelope>"
+)
 
 
 DEFAULT_ACTION_DATA: dict[str, str | int] = {
@@ -44,7 +46,7 @@ DEFAULT_ACTION_DATA: dict[str, str | int] = {
     "CurrentURIMetaData": "",
     "NextURIMetaData": "",
     "Unit": "REL_TIME",
-    "Speed": 1
+    "Speed": 1,
 }
 
 type ActionFieldValue = str | int | float | bool | None
@@ -53,6 +55,7 @@ type ActionDataInput = Mapping[str, ActionFieldValue] | ActionFieldValue
 
 class _SubscribeToken:
     pass
+
 
 ERROR_COUNT_TO_REMOVE = 20
 MAX_RETRIES = 3
@@ -74,35 +77,34 @@ class ServerErrorException(Exception):
 
 
 _ILLEGAL_XML_1_0_CHARS_PER_SPEC_SECTION_2_2_AND_SOCO_RE = re.compile(
-    '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x84\x86-\x9f'
-    '\ud800-\udfff\ufdd0-\ufdef\ufffe\uffff]'
+    "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x84\x86-\x9f\ud800-\udfff\ufdd0-\ufdef\ufffe\uffff]"
 )
-_FIRST_ELEMENT_OPENING_RE = re.compile(r'(<\w+)(\s)')
+_FIRST_ELEMENT_OPENING_RE = re.compile(r"(<\w+)(\s)")
 DLNA_DEVICE_NAMESPACE = "urn:schemas-dlna-org:device-1-0"
-BELKIN_WEMO_NONSTANDARD_DEVICE_NAMESPACE = 'urn:Belkin:device-1-0'
-UPNP_DEVICE_NAMESPACE = 'urn:schemas-upnp-org:device-1-0'
-ROOT_CLOSING_TAGS = ('</s:Envelope>', '</root>')
+BELKIN_WEMO_NONSTANDARD_DEVICE_NAMESPACE = "urn:Belkin:device-1-0"
+UPNP_DEVICE_NAMESPACE = "urn:schemas-upnp-org:device-1-0"
+ROOT_CLOSING_TAGS = ("</s:Envelope>", "</root>")
 
 
 def _strip_http_headers_prepended_by_windows_upnp(xml: str) -> str:
-    xml_start = xml.find('<?xml')
+    xml_start = xml.find("<?xml")
     if xml_start > 0:
         return xml[xml_start:]
     return xml
 
 
 def _strip_illegal_xml_chars_sent_by_sonos_and_others(xml: str) -> str:
-    return _ILLEGAL_XML_1_0_CHARS_PER_SPEC_SECTION_2_2_AND_SOCO_RE.sub('', xml)
+    return _ILLEGAL_XML_1_0_CHARS_PER_SPEC_SECTION_2_2_AND_SOCO_RE.sub("", xml)
 
 
 def _fix_oppo_ampersand_envelope_prefix(xml: str) -> str:
-    xml = xml.replace('xmlns:&=', 'xmlns:s=')
-    xml = xml.replace('<&', '<s:')
-    return xml.replace('</&', '</s:')
+    xml = xml.replace("xmlns:&=", "xmlns:s=")
+    xml = xml.replace("<&", "<s:")
+    return xml.replace("</&", "</s:")
 
 
 def _declare_dlna_namespace_if_used_but_missing(xml: str) -> str:
-    if 'dlna:' in xml and 'xmlns:dlna' not in xml:
+    if "dlna:" in xml and "xmlns:dlna" not in xml:
         return _FIRST_ELEMENT_OPENING_RE.sub(rf'\1 xmlns:dlna="{DLNA_DEVICE_NAMESPACE}"\2', xml, count=1)
     return xml
 
@@ -167,12 +169,11 @@ def as_text(value: XmlValue, default: str | int | float | bool = "") -> str:
 
 
 class DlnaDeviceService:
-
     def __init__(self, service_dict: Mapping[str, XmlValue], device: "DlnaDevice") -> None:
-        self.service_type = as_text(service_dict.get('serviceType'))
-        control_url = as_text(service_dict.get('controlURL'))
-        event_url = as_text(service_dict.get('eventSubURL'))
-        spec_url = as_text(service_dict.get('SCPDURL'))
+        self.service_type = as_text(service_dict.get("serviceType"))
+        control_url = as_text(service_dict.get("controlURL"))
+        event_url = as_text(service_dict.get("eventSubURL"))
+        spec_url = as_text(service_dict.get("SCPDURL"))
         self.control_url = urljoin(device.location_url, control_url)
         self.event_url = urljoin(device.location_url, event_url)
         self.spec_url = urljoin(device.location_url, spec_url)
@@ -189,10 +190,10 @@ class DlnaDeviceService:
         self._subscribe_failing = False
 
     def payload_from_template(self, action: str, data: Mapping[str, ActionFieldValue]) -> str:
-        fields = ''
+        fields = ""
         for tag, value in data.items():
             escaped_value = xml_escape(as_text(value))
-            fields += f'<{tag}>{escaped_value}</{tag}>'
+            fields += f"<{tag}>{escaped_value}</{tag}>"
         payload = PAYLOAD_FMT.format(action=action, urn=self.urn, fields=fields)
         return payload
 
@@ -206,9 +207,9 @@ class DlnaDeviceService:
 
             fault = info.Envelope.Body.Fault
             if fault:
-                error_code = fault.detail.UPnPError.get('errorCode')
-                error_desc = fault.detail.UPnPError.get('errorDescription')
-                faultstring = fault.get('faultstring')
+                error_code = fault.detail.UPnPError.get("errorCode")
+                error_desc = fault.detail.UPnPError.get("errorDescription")
+                faultstring = fault.get("faultstring")
 
                 if error_desc or error_code:
                     message = f"UPnP error {error_code}: {error_desc}"
@@ -218,13 +219,17 @@ class DlnaDeviceService:
                     message = "SOAP Fault (no details)"
                 same_error_as_previous_poll = self._last_errors.get(action) == message
                 self._last_errors[action] = message
-                logger.log(logging.DEBUG if same_error_as_previous_poll else logging.WARNING,
-                           "dlna %s %s %s", self.device.name, action, message)
+                logger.log(
+                    logging.DEBUG if same_error_as_previous_poll else logging.WARNING,
+                    "dlna %s %s %s",
+                    self.device.name,
+                    action,
+                    message,
+                )
 
                 return True
         except Exception as e:
-            logger.debug("dlna %s %s HTTP 500 not parseable as SOAP Fault: %s",
-                        self.device.name, action, str(e))
+            logger.debug("dlna %s %s HTTP 500 not parseable as SOAP Fault: %s", self.device.name, action, str(e))
 
         return False
 
@@ -235,9 +240,9 @@ class DlnaDeviceService:
         client: aiohttp.ClientSession | None = None,
     ) -> DotMap | None:
         headers = {
-            'Content-Type': 'text/xml; charset="utf-8"',
-            'SOAPACTION': f'"{self.urn}#{action}"',
-            'User-Agent': 'SonoPlay/1.0'
+            "Content-Type": 'text/xml; charset="utf-8"',
+            "SOAPACTION": f'"{self.urn}#{action}"',
+            "User-Agent": "SonoPlay/1.0",
         }
         if client is None:
             client = g.http
@@ -255,15 +260,15 @@ class DlnaDeviceService:
             if not isinstance(data, Mapping):
                 none_default_arguments: list[DotMap] = []
                 for argument in args:
-                    arg_name = as_text(getattr(argument, 'name', None))
+                    arg_name = as_text(getattr(argument, "name", None))
                     if arg_name not in DEFAULT_ACTION_DATA.keys():
                         none_default_arguments.append(argument)
                 if len(none_default_arguments) == 1:
-                    payload_data = {as_text(getattr(none_default_arguments[0], 'name', None)): data}
+                    payload_data = {as_text(getattr(none_default_arguments[0], "name", None)): data}
                 elif len(none_default_arguments) != 0:
                     raise Exception(f"{action} needs {len(none_default_arguments)} arguments, pass data as dict.")
             for argument in args:
-                arg_name = as_text(getattr(argument, 'name', None))
+                arg_name = as_text(getattr(argument, "name", None))
                 if arg_name in DEFAULT_ACTION_DATA.keys() and arg_name not in payload_data.keys():
                     payload_data[arg_name] = DEFAULT_ACTION_DATA[arg_name]
         payload = self.payload_from_template(action, payload_data)
@@ -272,7 +277,7 @@ class DlnaDeviceService:
             try:
                 async with client.post(
                     self.control_url,
-                    data=payload.encode('utf8'),
+                    data=payload.encode("utf8"),
                     headers=headers,
                     timeout=aiohttp.ClientTimeout(total=settings.http_timeout_dlna),
                 ) as response:
@@ -299,7 +304,7 @@ class DlnaDeviceService:
                         logger.warning("dlna %s %s XML parse error: %s", self.device.name, action, str(parse_error))
                         return None
 
-                    error = info.Envelope.Body.Fault.detail.UPnPError.get('errorDescription')
+                    error = info.Envelope.Body.Fault.detail.UPnPError.get("errorDescription")
                     if error is not None:
                         logger.warning("dlna device control request error: %s", info.toDict())
                         return None
@@ -307,14 +312,20 @@ class DlnaDeviceService:
                     return info.Envelope.Body.get(f"{action}Response")
             except (TimeoutError, ClientConnectionError) as e:
                 if attempt < MAX_RETRIES:
-                    logger.debug("dlna %s %s %s (attempt %d/%d), retrying: %s",
-                                self.device.name, action,
-                                "timeout" if isinstance(e, asyncio.TimeoutError) else "connection error",
-                                attempt, MAX_RETRIES, str(e))
+                    logger.debug(
+                        "dlna %s %s %s (attempt %d/%d), retrying: %s",
+                        self.device.name,
+                        action,
+                        "timeout" if isinstance(e, asyncio.TimeoutError) else "connection error",
+                        attempt,
+                        MAX_RETRIES,
+                        str(e),
+                    )
                     await asyncio.sleep(RETRY_DELAY_SECONDS)
                     continue
-                logger.warning("dlna %s %s connection failed after %d attempts: %s",
-                              self.device.name, action, MAX_RETRIES, str(e))
+                logger.warning(
+                    "dlna %s %s connection failed after %d attempts: %s", self.device.name, action, MAX_RETRIES, str(e)
+                )
                 self.device.repeat_error_count += 1
                 if self.device.repeat_error_count >= ERROR_COUNT_TO_REMOVE:
                     logger.warning(
@@ -327,12 +338,19 @@ class DlnaDeviceService:
                 raise
             except ServerErrorException as e:
                 if attempt < MAX_RETRIES:
-                    logger.debug("dlna %s %s server error %d (attempt %d/%d), retrying",
-                                self.device.name, action, e.status, attempt, MAX_RETRIES)
+                    logger.debug(
+                        "dlna %s %s server error %d (attempt %d/%d), retrying",
+                        self.device.name,
+                        action,
+                        e.status,
+                        attempt,
+                        MAX_RETRIES,
+                    )
                     await asyncio.sleep(RETRY_DELAY_SECONDS)
                     continue
-                logger.warning("dlna %s %s server error %d after %d attempts",
-                              self.device.name, action, e.status, MAX_RETRIES)
+                logger.warning(
+                    "dlna %s %s server error %d after %d attempts", self.device.name, action, e.status, MAX_RETRIES
+                )
                 raise
             except Exception as e:
                 logger.error("dlna %s %s control error %s: %s", self.device.name, action, e.__class__.__name__, str(e))
@@ -366,43 +384,58 @@ class DlnaDeviceService:
 
         request_timeout = aiohttp.ClientTimeout(total=settings.http_timeout_dlna)
         is_renewal_or_still_failing = self._subscription_expiry is not None or self._subscribe_failing
-        logger.log(logging.DEBUG if is_renewal_or_still_failing else logging.INFO,
-                   "sub dlna device %s %s", self.device.name, self.service_type)
+        logger.log(
+            logging.DEBUG if is_renewal_or_still_failing else logging.INFO,
+            "sub dlna device %s %s",
+            self.device.name,
+            self.service_type,
+        )
 
         if self.sid is not None:
             renew_headers = {
-                'User-Agent': 'SonoPlay/1.0',
-                'SID': self.sid,
-                'Timeout': f'Second-{effective_timeout}',
+                "User-Agent": "SonoPlay/1.0",
+                "SID": self.sid,
+                "Timeout": f"Second-{effective_timeout}",
             }
             async with g.http.request(
                 "SUBSCRIBE", self.event_url, headers=renew_headers, timeout=request_timeout
             ) as response:
                 if response.ok:
                     self._mark_subscribed(response.headers.get("SID") or self.sid, effective_timeout)
-                    logger.debug("%s renewed subscription (%s), expires in %ds",
-                                 self.device.name, self.sid, effective_timeout)
+                    logger.debug(
+                        "%s renewed subscription (%s), expires in %ds", self.device.name, self.sid, effective_timeout
+                    )
                     return True
-                logger.debug("dlna %s renew failed (HTTP %s), falling back to fresh subscribe",
-                             self.device.name, response.status)
+                logger.debug(
+                    "dlna %s renew failed (HTTP %s), falling back to fresh subscribe", self.device.name, response.status
+                )
                 self.sid = None
 
         callback_host = settings.dlna_callback_host or settings.host_ip
         headers = {
-            'Cache-Control': 'no-cache',
-            'User-Agent': 'SonoPlay/1.0',
-            'NT': 'upnp:event',
-            'Callback': '<http://' + callback_host + ':' + str(settings.http_port) + '/dlna/callback/'
-                        + self.device.uuid + '>',
-            'Timeout': f'Second-{effective_timeout}',
+            "Cache-Control": "no-cache",
+            "User-Agent": "SonoPlay/1.0",
+            "NT": "upnp:event",
+            "Callback": "<http://"
+            + callback_host
+            + ":"
+            + str(settings.http_port)
+            + "/dlna/callback/"
+            + self.device.uuid
+            + ">",
+            "Timeout": f"Second-{effective_timeout}",
         }
         async with g.http.request("SUBSCRIBE", self.event_url, headers=headers, timeout=request_timeout) as response:
             if response.ok:
                 self._mark_subscribed(response.headers.get("SID"), effective_timeout)
                 logger.debug("%s subscribed, expires in %ds", self.device.name, effective_timeout)
                 return True
-            logger.log(logging.DEBUG if self._subscribe_failing else logging.WARNING,
-                       "dlna %s subscribe failed: HTTP %s", self.device.name, response.status)
+            logger.log(
+                logging.DEBUG if self._subscribe_failing else logging.WARNING,
+                "dlna %s subscribe failed: HTTP %s",
+                self.device.name,
+                response.status,
+            )
             self._subscribe_failing = True
         return False
 
@@ -419,34 +452,33 @@ class DlnaDeviceService:
             client = g.http
         async with client.get(self.spec_url) as response:
             response.raise_for_status()
-            xml = re.sub(" xmlns=\"[^\"]+\"", "", await response.text(), count=1)
+            xml = re.sub(' xmlns="[^"]+"', "", await response.text(), count=1)
             info = xml2dict(xml)
             self._spec_info = info
         return self._spec_info
 
     async def get_actions(self, client: aiohttp.ClientSession | None = None) -> list[DotMap]:
         spec = await self.get_spec(client=client)
-        actions = spec['scpd']['actionList']['action']
+        actions = spec["scpd"]["actionList"]["action"]
         if not isinstance(actions, (list, tuple)):
             actions = [actions]
         return list(actions)
 
     async def get_action_spec(self, action_name: str, client: aiohttp.ClientSession | None = None) -> DotMap | None:
         for action in await self.get_actions(client=client):
-            if as_text(action.get('name')) == action_name:
+            if as_text(action.get("name")) == action_name:
                 return action
         return None
 
     async def get_state_variables(self) -> list[DotMap]:
         spec = await self.get_spec()
-        vars = spec['scpd']['serviceStateTable']['stateVariable']
+        vars = spec["scpd"]["serviceStateTable"]["stateVariable"]
         if not isinstance(vars, (list, tuple)):
             vars = [vars]
         return list(vars)
 
 
 class DlnaDevice:
-
     def __init__(self, location_url: str) -> None:
         self.location_url = location_url
         self.name: str = ""
@@ -467,19 +499,19 @@ class DlnaDevice:
             async with g.http.get(self.location_url) as response:
                 if response.ok:
                     xml = await response.text()
-                    xml = re.sub(" xmlns=\"[^\"]+\"", "", xml, count=1)
+                    xml = re.sub(' xmlns="[^"]+"', "", xml, count=1)
                     info = xml2dict(xml)
-                    info = info['root']
+                    info = info["root"]
                     self.info = info
             if self.info:
-                device_info = self.info['device']
-                self.name = as_text(device_info.get('friendlyName'))
-                self.manufacturer = as_text(device_info.get('manufacturer'))
-                model_desc = device_info.get('modelDescription', settings.product)
+                device_info = self.info["device"]
+                self.name = as_text(device_info.get("friendlyName"))
+                self.manufacturer = as_text(device_info.get("manufacturer"))
+                model_desc = device_info.get("modelDescription", settings.product)
                 self.model = as_text(model_desc, settings.product)
-                udn = as_text(device_info.get('UDN'))
+                udn = as_text(device_info.get("UDN"))
                 if udn.startswith("uuid:"):
-                    udn = udn[len("uuid:"):]
+                    udn = udn[len("uuid:") :]
                 self.uuid = udn
                 self.services = {}
                 renderer_name = None
@@ -489,7 +521,7 @@ class DlnaDevice:
                     source_device: Mapping[str, XmlValue] | None = None,
                 ) -> None:
                     nonlocal renderer_name
-                    service_type = as_text(service.get('serviceType'))
+                    service_type = as_text(service.get("serviceType"))
                     if not service_type:
                         return
                     normalized_type = service_type
@@ -497,15 +529,15 @@ class DlnaDevice:
                     if service_lc.startswith("urn:schemas-upnp-org:service:avtransport:"):
                         normalized_type = UPNP_AVT_SERVICE_TYPE
                         if renderer_name is None and source_device is not None:
-                            renderer_name = as_text(source_device.get('friendlyName')) or renderer_name
+                            renderer_name = as_text(source_device.get("friendlyName")) or renderer_name
                     elif service_lc.startswith("urn:schemas-upnp-org:service:renderingcontrol:"):
                         normalized_type = UPNP_RC_SERVICE_TYPE
                     if normalized_type not in self.services:
                         self.services[normalized_type] = DlnaDeviceService(service, self)
 
                 def walk_device(dev_section: Mapping[str, XmlValue]) -> None:
-                    service_block = dev_section.get('serviceList', {})
-                    raw_services = service_block.get('service') if isinstance(service_block, Mapping) else None
+                    service_block = dev_section.get("serviceList", {})
+                    raw_services = service_block.get("service") if isinstance(service_block, Mapping) else None
                     if raw_services is None:
                         service_list: list[Mapping[str, XmlValue]] = []
                     elif isinstance(raw_services, (list, tuple)):
@@ -517,8 +549,8 @@ class DlnaDevice:
                     for service in service_list:
                         if service:
                             register_service(service, source_device=dev_section)
-                    device_block = dev_section.get('deviceList', {})
-                    raw_children = device_block.get('device') if isinstance(device_block, Mapping) else None
+                    device_block = dev_section.get("deviceList", {})
+                    raw_children = device_block.get("device") if isinstance(device_block, Mapping) else None
                     if raw_children is None:
                         child_devices: list[Mapping[str, XmlValue]] = []
                     elif isinstance(raw_children, (list, tuple)):
@@ -532,7 +564,7 @@ class DlnaDevice:
                             walk_device(child)
 
                 walk_device(device_info)
-                if renderer_name and renderer_name.lower() != (self.name or '').lower():
+                if renderer_name and renderer_name.lower() != (self.name or "").lower():
                     self.name = renderer_name
             if not self.name or not self.uuid:
                 raise NotARendererError("no friendlyName or UDN in device description")
@@ -558,6 +590,7 @@ class DlnaDevice:
             data: ActionDataInput = None, client: aiohttp.ClientSession | None = None
         ) -> Awaitable[DotMap | None]:
             return self.action(item, data=data if data is not None else {}, client=client)
+
         return action
 
     async def action(
@@ -644,8 +677,12 @@ class DlnaDevice:
         def log_error(kind: str, exc: Exception) -> None:
             nonlocal last_error
             message = f"{kind}: {str(exc) or exc.__class__.__name__}"
-            logger.log(logging.DEBUG if message == last_error else logging.WARNING,
-                       "dlna %s subscribe loop %s", self.name, message)
+            logger.log(
+                logging.DEBUG if message == last_error else logging.WARNING,
+                "dlna %s subscribe loop %s",
+                self.name,
+                message,
+            )
             last_error = message
 
         while service.subscribed and service.subscribe_loop_token is token:
@@ -690,13 +727,13 @@ class DlnaDevice:
         try:
             vars = await service.get_state_variables()
             for v in vars:
-                if as_text(v.get('name')) == "Volume":
-                    r = v.get('allowedValueRange')
+                if as_text(v.get("name")) == "Volume":
+                    r = v.get("allowedValueRange")
                     if not r:
                         continue
-                    self.volume_min = int(as_text(r.get('minimum'), 0))
-                    self.volume_max = int(as_text(r.get('maximum'), 100))
-                    self.volume_step = int(as_text(r.get('step'), 1))
+                    self.volume_min = int(as_text(r.get("minimum"), 0))
+                    self.volume_max = int(as_text(r.get("maximum"), 100))
+                    self.volume_step = int(as_text(r.get("step"), 1))
                     break
         except Exception:
             logger.exception("Unexpected error parsing volume range")

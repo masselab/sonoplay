@@ -69,7 +69,6 @@ def test_ruff_config_has_no_per_file_ignores() -> None:
     assert "per-file-ignores" not in lint_config
 
 
-
 def _assigned_names(node: ast.AST) -> list[str]:
     if isinstance(node, ast.Assign):
         return [target.id for target in node.targets if isinstance(target, ast.Name)]

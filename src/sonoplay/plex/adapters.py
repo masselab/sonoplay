@@ -37,17 +37,17 @@ import aiohttp
 from dotmap import DotMap
 from starlette.datastructures import QueryParams
 
-from dlna.device_events import announce_device_disconnected
-from dlna.quirks import get_device_quirks
-from plex.play_queue import PlayQueue
-from settings import settings
-from utils import XmlValue, convert_volume, extract_value, g, parse_timedelta, pms_header
+from sonoplay.dlna.device_events import announce_device_disconnected
+from sonoplay.dlna.quirks import get_device_quirks
+from sonoplay.plex.play_queue import PlayQueue
+from sonoplay.settings import settings
+from sonoplay.utils import XmlValue, convert_volume, extract_value, g, parse_timedelta, pms_header
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from dlna.dlna_device import DlnaDevice
-    from dlna.virtual.devices import VirtualDlnaDevice
+    from sonoplay.dlna.dlna_device import DlnaDevice
+    from sonoplay.dlna.virtual.devices import VirtualDlnaDevice
 
 
 class PlexLibInfoDict(TypedDict):

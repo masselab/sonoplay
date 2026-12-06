@@ -10,7 +10,7 @@ from dotmap import DotMap
 from fastapi import HTTPException
 import xmltodict
 
-from settings import settings
+from sonoplay.settings import settings
 
 
 @runtime_checkable

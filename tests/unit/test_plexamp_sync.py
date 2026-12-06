@@ -8,9 +8,9 @@ import aiohttp
 from dotmap import DotMap
 import pytest
 
-from plex.adapters import DlnaState, PlexDlnaAdapter, adapters
-from plex.plexserver import timeline_poll
-from plex.subscribe import TIMELINE_STOPPED, SubscribeManager
+from sonoplay.plex.adapters import DlnaState, PlexDlnaAdapter, adapters
+from sonoplay.plex.plexserver import timeline_poll
+from sonoplay.plex.subscribe import TIMELINE_STOPPED, SubscribeManager
 
 type AdapterFactory = Callable[..., PlexDlnaAdapter]
 type FakeDlnaFactory = Callable[[str], MagicMock]
@@ -120,7 +120,7 @@ async def test_subscriber_last_seen_refresh_and_ttl(make_fake_dlna: FakeDlnaFact
     mgr = SubscribeManager()
     mgr.subscribers = {}
 
-    with patch("plex.subscribe.settings", SimpleNamespace(subscriber_ttl_seconds=300)):
+    with patch("sonoplay.plex.subscribe.settings", SimpleNamespace(subscriber_ttl_seconds=300)):
         await mgr.add_subscriber("target-1", "client-1", "10.0.0.2", 32400, "http", 1)
         sub = mgr.get_subscriber("target-1", "client-1")
         assert sub is not None
@@ -151,8 +151,8 @@ async def test_subscriber_last_seen_refresh_and_ttl(make_fake_dlna: FakeDlnaFact
         mock_http = MagicMock()
         mock_http.post.return_value = _FakePostContext()
         with (
-            patch("plex.subscribe.g._http", mock_http),
-            patch("plex.subscribe.subscriber_send_headers", return_value={}),
+            patch("sonoplay.plex.subscribe.g._http", mock_http),
+            patch("sonoplay.plex.subscribe.subscriber_send_headers", return_value={}),
         ):
             await sub.send("<MediaContainer commandID=\"{command_id}\"/>", device)
         assert sub.last_seen > stale_ts
@@ -188,9 +188,9 @@ async def test_subscriber_send_backoff_and_recovery(make_fake_dlna: FakeDlnaFact
         after_second_four_second_backoff,
     ]
     with (
-        patch("plex.subscribe.g._http", mock_http),
-        patch("plex.subscribe.subscriber_send_headers", return_value={}),
-        patch("plex.subscribe.time.monotonic", side_effect=clock_readings),
+        patch("sonoplay.plex.subscribe.g._http", mock_http),
+        patch("sonoplay.plex.subscribe.subscriber_send_headers", return_value={}),
+        patch("sonoplay.plex.subscribe.time.monotonic", side_effect=clock_readings),
     ):
         await sub.send("<MediaContainer commandID=\"{command_id}\"/>", device)
         assert sub.consecutive_errors == 1
@@ -219,7 +219,7 @@ async def test_remove_subscriber_skips_stop_subscribe_when_active(make_adapter: 
     await mgr.add_subscriber("dev-playing", "client-1", "10.0.0.5", 32400)
 
     with (
-        patch("plex.subscribe.get_device_by_uuid", AsyncMock(return_value=adapter.dlna)),
+        patch("sonoplay.plex.subscribe.get_device_by_uuid", AsyncMock(return_value=adapter.dlna)),
         patch.dict(adapters, {"dev-playing": adapter}, clear=False),
     ):
         await mgr.remove_subscriber("client-1", target_uuid="dev-playing")
@@ -236,7 +236,7 @@ async def test_get_state_and_msg_for_device_preserve_playing_during_transition(m
     assert state["state"] == "playing"
 
     mgr = SubscribeManager()
-    with patch("plex.subscribe.adapter_by_device", AsyncMock(return_value=adapter)):
+    with patch("sonoplay.plex.subscribe.adapter_by_device", AsyncMock(return_value=adapter)):
         msg = await mgr.msg_for_device(adapter.dlna)
     assert msg is not None
     assert msg != TIMELINE_STOPPED
@@ -246,7 +246,7 @@ async def test_get_state_and_msg_for_device_preserve_playing_during_transition(m
     adapter._auto_next_in_flight = True
     state_auto = await adapter.get_state()
     assert state_auto["state"] == "playing"
-    with patch("plex.subscribe.adapter_by_device", AsyncMock(return_value=adapter)):
+    with patch("sonoplay.plex.subscribe.adapter_by_device", AsyncMock(return_value=adapter)):
         msg_auto = await mgr.msg_for_device(adapter.dlna)
     assert msg_auto is not None
     assert msg_auto != TIMELINE_STOPPED
@@ -269,14 +269,14 @@ async def test_timeline_poll_caps_wait_and_touches_access_time(make_adapter: Ada
     )
 
     with (
-        patch("plex.plexserver.guess_host_ip", AsyncMock()),
-        patch("plex.plexserver.get_device_by_uuid", AsyncMock(return_value=adapter.dlna)),
-        patch("plex.plexserver.adapter_by_device", AsyncMock(return_value=adapter)),
-        patch("plex.plexserver.sub_man.msg_for_device", AsyncMock(return_value=None)),
-        patch("plex.plexserver.sub_man.notify_server_device", AsyncMock()),
-        patch("plex.plexserver.sub_man.touch_subscriber") as mock_touch_sub,
-        patch("plex.plexserver.asyncio.sleep", AsyncMock()) as mock_sleep,
-        patch("plex.plexserver.settings", SimpleNamespace(plex_notify_interval=0.5)),
+        patch("sonoplay.plex.plexserver.guess_host_ip", AsyncMock()),
+        patch("sonoplay.plex.plexserver.get_device_by_uuid", AsyncMock(return_value=adapter.dlna)),
+        patch("sonoplay.plex.plexserver.adapter_by_device", AsyncMock(return_value=adapter)),
+        patch("sonoplay.plex.plexserver.sub_man.msg_for_device", AsyncMock(return_value=None)),
+        patch("sonoplay.plex.plexserver.sub_man.notify_server_device", AsyncMock()),
+        patch("sonoplay.plex.plexserver.sub_man.touch_subscriber") as mock_touch_sub,
+        patch("sonoplay.plex.plexserver.asyncio.sleep", AsyncMock()) as mock_sleep,
+        patch("sonoplay.plex.plexserver.settings", SimpleNamespace(plex_notify_interval=0.5)),
     ):
         response = await timeline_poll(
             request=request,
@@ -310,7 +310,7 @@ async def test_dlna_state_check_ignores_empty_state_and_callback_is_threadsafe(m
     dlna_state.dlna.GetVolume = AsyncMock(return_value=SimpleNamespace(CurrentVolume="50"))
     dlna_state.dlna.GetMute = AsyncMock(return_value=SimpleNamespace(CurrentMute="0"))
 
-    with patch("plex.adapters.DotMap", lambda: SimpleNamespace(result=None)):
+    with patch("sonoplay.plex.adapters.DotMap", lambda: SimpleNamespace(result=None)):
         async with aiohttp.ClientSession() as client:
             await dlna_state.check(client, check_count=0)
 
@@ -330,7 +330,7 @@ async def test_dlna_state_check_ignores_empty_state_and_callback_is_threadsafe(m
     adapter.loop = mock_loop
 
     changed = DotMap({"current_uri": "http://example.com/track.flac", "state": "PLAYING"})
-    with patch("plex.adapters.asyncio.run_coroutine_threadsafe") as mock_rcts:
+    with patch("sonoplay.plex.adapters.asyncio.run_coroutine_threadsafe") as mock_rcts:
         adapter.state_changed_callback(changed, polled_transport=("http://example.com/track.flac", "PLAYING"))
         mock_rcts.call_args[0][0].close()
 

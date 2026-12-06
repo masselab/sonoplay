@@ -12,16 +12,16 @@ import uuid
 import aiohttp
 from dotmap import DotMap
 
-from dlna.device_events import announce_device_disconnected
-from dlna.dlna_device import ActionFieldValue, DlnaDevice
-from dlna.dlna_device import devices as physical_devices
-from dlna.virtual.volume import map_volume_to_device
-from plex import pin_login
-from plex.adapters import PlexDlnaAdapter, adapter_by_device, adapters, remove_adapter
-from plex.gdm import PlexGDM
-from settings import settings
-from settings.datastore import JsonValue
-from utils import convert_volume, extract_value
+from sonoplay.dlna.device_events import announce_device_disconnected
+from sonoplay.dlna.dlna_device import ActionFieldValue, DlnaDevice
+from sonoplay.dlna.dlna_device import devices as physical_devices
+from sonoplay.dlna.virtual.volume import map_volume_to_device
+from sonoplay.plex import pin_login
+from sonoplay.plex.adapters import PlexDlnaAdapter, adapter_by_device, adapters, remove_adapter
+from sonoplay.plex.gdm import PlexGDM
+from sonoplay.settings import settings
+from sonoplay.settings.datastore import JsonValue
+from sonoplay.utils import convert_volume, extract_value
 
 logger = logging.getLogger(__name__)
 

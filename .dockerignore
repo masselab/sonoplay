@@ -11,14 +11,8 @@
 !src/
 
 # Runtime: application code
-!main.py
-!version.py
 !LICENSE
 !NOTICE
-!plex/
-!dlna/
-!settings/
-!utils/
 !templates/
 !static/
 

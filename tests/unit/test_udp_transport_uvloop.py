@@ -3,10 +3,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from dlna.discover import DlnaDiscover, SsdpDiscoveryProtocol
-from dlna.discover import get_protocol as get_dlna_protocol
-from plex.gdm import GDM_MULTICAST_ADDR, GDM_MULTICAST_PORT, PlexGDM
-from plex.gdm import get_protocol as get_gdm_protocol
+from sonoplay.dlna.discover import DlnaDiscover, SsdpDiscoveryProtocol
+from sonoplay.dlna.discover import get_protocol as get_dlna_protocol
+from sonoplay.plex.gdm import GDM_MULTICAST_ADDR, GDM_MULTICAST_PORT, PlexGDM
+from sonoplay.plex.gdm import get_protocol as get_gdm_protocol
 
 
 class _UvloopStyleUDPTransport(asyncio.BaseTransport):

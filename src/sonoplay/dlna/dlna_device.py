@@ -16,12 +16,12 @@ from dotmap import DotMap
 if TYPE_CHECKING:
     pass
 
-from dlna.device_events import announce_device_disconnected
-from dlna.discover import guess_local_ip
-from dlna.quirks import get_device_quirks
-from plex.adapters import adapters, remove_adapter
-from settings import settings
-from utils import (
+from sonoplay.dlna.device_events import announce_device_disconnected
+from sonoplay.dlna.discover import guess_local_ip
+from sonoplay.dlna.quirks import get_device_quirks
+from sonoplay.plex.adapters import adapters, remove_adapter
+from sonoplay.settings import settings
+from sonoplay.utils import (
     UPNP_AVT_SERVICE_TYPE,
     UPNP_RC_SERVICE_TYPE,
     XmlValue,

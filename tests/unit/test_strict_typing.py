@@ -6,8 +6,7 @@ import tokenize
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-FIRST_PARTY_DIRS = ("dlna", "plex", "settings", "src", "utils")
-FIRST_PARTY_FILES = ("main.py", "version.py")
+FIRST_PARTY_DIRS = ("src",)
 IGNORE_COMMENT_RE = re.compile(r"#\s*(?:type|pyrefly):\s*ignore\b")
 
 
@@ -20,10 +19,6 @@ def _iter_first_party_files() -> list[Path]:
         for path in sorted(base.rglob("*.py")):
             if "__pycache__" in path.parts or any(p.endswith(".egg-info") for p in path.parts):
                 continue
-            files.append(path)
-    for rel_file in FIRST_PARTY_FILES:
-        path = REPO_ROOT / rel_file
-        if path.is_file():
             files.append(path)
     return files
 

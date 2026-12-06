@@ -5,8 +5,8 @@ from typing import TypedDict
 
 import aiohttp
 
-from settings import settings
-from utils import PlexDeviceLike, g, pms_header, xml2dict
+from sonoplay.settings import settings
+from sonoplay.utils import PlexDeviceLike, g, pms_header, xml2dict
 
 logger = logging.getLogger(__name__)
 

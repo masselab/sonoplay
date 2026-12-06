@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from dotmap import DotMap
 import pytest
 
-from plex.adapters import DlnaState, PlexDlnaAdapter, adapters
-from plex.subscribe import SubscribeManager, sub_man
+from sonoplay.plex.adapters import DlnaState, PlexDlnaAdapter, adapters
+from sonoplay.plex.subscribe import SubscribeManager, sub_man
 
 type AdapterFactory = Callable[..., PlexDlnaAdapter]
 
@@ -71,7 +71,7 @@ async def test_remove_subscriber_stops_subscribe_when_stopped_even_with_queue(ma
     await mgr.add_subscriber("dev-stopped", "client-1", "10.0.0.5", 32400)
 
     with (
-        patch("plex.subscribe.get_device_by_uuid", AsyncMock(return_value=adapter.dlna)),
+        patch("sonoplay.plex.subscribe.get_device_by_uuid", AsyncMock(return_value=adapter.dlna)),
         patch.dict(adapters, {"dev-stopped": adapter}, clear=False),
     ):
         await mgr.remove_subscriber("client-1", target_uuid="dev-stopped")
@@ -103,7 +103,7 @@ async def test_remove_subscriber_skips_stop_subscribe_when_actively_playing(
     await mgr.add_subscriber("dev-active", "client-1", "10.0.0.5", 32400)
 
     with (
-        patch("plex.subscribe.get_device_by_uuid", AsyncMock(return_value=adapter.dlna)),
+        patch("sonoplay.plex.subscribe.get_device_by_uuid", AsyncMock(return_value=adapter.dlna)),
         patch.dict(adapters, {"dev-active": adapter}, clear=False),
     ):
         await mgr.remove_subscriber("client-1", target_uuid="dev-active")
@@ -121,7 +121,7 @@ async def test_remove_subscriber_stops_subscribe_when_detached_even_if_external_
     await mgr.add_subscriber("dev-detached", "client-1", "10.0.0.5", 32400)
 
     with (
-        patch("plex.subscribe.get_device_by_uuid", AsyncMock(return_value=adapter.dlna)),
+        patch("sonoplay.plex.subscribe.get_device_by_uuid", AsyncMock(return_value=adapter.dlna)),
         patch.dict(adapters, {"dev-detached": adapter}, clear=False),
     ):
         await mgr.remove_subscriber("client-1", target_uuid="dev-detached")
@@ -144,8 +144,8 @@ async def test_cleanup_stale_subscribers_stops_idle_dlna_and_keeps_playing_alive
     mgr.subscribers["dev-play"][0].last_seen = stale_time
 
     with (
-        patch("plex.subscribe.settings", SimpleNamespace(subscriber_ttl_seconds=60)),
-        patch("plex.subscribe.devices", [idle_adapter.dlna, playing_adapter.dlna]),
+        patch("sonoplay.plex.subscribe.settings", SimpleNamespace(subscriber_ttl_seconds=60)),
+        patch("sonoplay.plex.subscribe.devices", [idle_adapter.dlna, playing_adapter.dlna]),
         patch.dict(
             adapters,
             {"dev-idle": idle_adapter, "dev-play": playing_adapter},

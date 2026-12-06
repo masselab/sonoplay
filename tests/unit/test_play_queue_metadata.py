@@ -5,8 +5,8 @@ import xml.etree.ElementTree as ET
 from dotmap import DotMap
 import pytest
 
-import plex.play_queue as play_queue_mod
-from plex.play_queue import PlayQueue
+import sonoplay.plex.play_queue as play_queue_mod
+from sonoplay.plex.play_queue import PlayQueue
 
 
 @pytest.fixture(autouse=True)

@@ -4,8 +4,8 @@ from unittest.mock import MagicMock
 from dotmap import DotMap
 import pytest
 
-import dlna.quirks
-from plex.adapters import PlexDlnaAdapter
+import sonoplay.dlna.quirks
+from sonoplay.plex.adapters import PlexDlnaAdapter
 
 OLD_URI = "http://pms/library/parts/1/file.flac"
 NEW_URI = "http://pms/library/parts/2/file.flac"
@@ -17,7 +17,7 @@ def _skip_post_operation_and_auto_next_checks(change: DotMap) -> bool:
 
 @pytest.fixture
 def loading_adapter(monkeypatch: pytest.MonkeyPatch, uninitialized_adapter: PlexDlnaAdapter) -> PlexDlnaAdapter:
-    monkeypatch.setattr(dlna.quirks, "get_device_quirks", lambda device: {"ignore_premature_stopped": True})
+    monkeypatch.setattr(sonoplay.dlna.quirks, "get_device_quirks", lambda device: {"ignore_premature_stopped": True})
     adapter = uninitialized_adapter
     adapter.dlna = MagicMock()
     adapter.dlna.name = "renderer"

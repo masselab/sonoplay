@@ -6,13 +6,13 @@ import time
 
 import aiohttp
 
-from dlna.device_events import on_device_disconnected
-from dlna.dlna_device import DlnaDevice, devices
-from dlna.registry import get_device_by_uuid
-from dlna.virtual.devices import VirtualDlnaDevice, list_virtual_devices
-from plex.adapters import AdapterStateDict, adapter_by_device, adapters
-from settings import settings
-from utils import g, pms_header, subscriber_send_headers
+from sonoplay.dlna.device_events import on_device_disconnected
+from sonoplay.dlna.dlna_device import DlnaDevice, devices
+from sonoplay.dlna.registry import get_device_by_uuid
+from sonoplay.dlna.virtual.devices import VirtualDlnaDevice, list_virtual_devices
+from sonoplay.plex.adapters import AdapterStateDict, adapter_by_device, adapters
+from sonoplay.settings import settings
+from sonoplay.utils import g, pms_header, subscriber_send_headers
 
 logger = logging.getLogger(__name__)
 

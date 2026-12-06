@@ -38,10 +38,11 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 import uvicorn
 
-from dlna.discover import DlnaDiscover
-from dlna.dlna_device import DlnaDevice, NotARendererError, devices, get_device_data
-from dlna.registry import get_device_by_uuid
-from dlna.virtual.devices import (
+from sonoplay.core.logging import apply_log_level
+from sonoplay.dlna.discover import DlnaDiscover
+from sonoplay.dlna.dlna_device import DlnaDevice, NotARendererError, devices, get_device_data
+from sonoplay.dlna.registry import get_device_by_uuid
+from sonoplay.dlna.virtual.devices import (
     CapabilityMismatchError,
     PhysicalDeviceSnapshotDict,
     UnknownMemberError,
@@ -56,15 +57,14 @@ from dlna.virtual.devices import (
     load_virtual_devices,
     update_virtual_device,
 )
-from plex import pin_login
-from plex.adapters import PlexDlnaAdapter, adapter_by_device
-from plex.gdm import PlexGDM
-from plex.subscribe import TIMELINE_STOPPED, format_timeline_state, sub_man
-from settings import settings
-from settings.datastore import JsonObject
-from sonoplay.core.logging import apply_log_level
-from utils import g, plex_server_response_headers, require_valid_uuid, timeline_poll_headers, xml2dict
-from version import VERSION
+from sonoplay.plex import pin_login
+from sonoplay.plex.adapters import PlexDlnaAdapter, adapter_by_device
+from sonoplay.plex.gdm import PlexGDM
+from sonoplay.plex.subscribe import TIMELINE_STOPPED, format_timeline_state, sub_man
+from sonoplay.settings import settings
+from sonoplay.settings.datastore import JsonObject
+from sonoplay.utils import g, plex_server_response_headers, require_valid_uuid, timeline_poll_headers, xml2dict
+from sonoplay.version import VERSION
 
 XML_HEADER = '<?xml version="1.0" encoding="UTF-8"?>\n'
 XML_OK = XML_HEADER + '<Response code="200" status="OK"/>'
@@ -1147,7 +1147,7 @@ def start_plex_server(port: int | None = None) -> None:
     if port is None:
         port = settings.http_port
 
-    uvicorn.run("plex.plexserver:plex_server", host="0.0.0.0", port=port)
+    uvicorn.run("sonoplay.plex.plexserver:plex_server", host="0.0.0.0", port=port)
 
 
 if __name__ == "__main__":

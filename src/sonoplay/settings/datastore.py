@@ -61,12 +61,6 @@ class DataStore(ABC):
     def save_device_stats(self, uuid: str, stats: DeviceStatsDict) -> None: ...
 
     @abstractmethod
-    def increment_play_count(self, uuid: str) -> None: ...
-
-    @abstractmethod
-    def add_play_duration_ms(self, uuid: str, duration_ms: int) -> None: ...
-
-    @abstractmethod
     def mark_device_status(self, uuid: str, status: str) -> None: ...
 
     @abstractmethod
@@ -74,9 +68,6 @@ class DataStore(ABC):
 
     @abstractmethod
     def set_token_for_uuid(self, uuid: str, token: str) -> None: ...
-
-    @abstractmethod
-    def get_dlna_name_alias(self, uuid: str) -> str | None: ...
 
     @abstractmethod
     def save_dlna_name_alias(self, uuid: str, name: str) -> None: ...
@@ -181,19 +172,6 @@ class JSONDataStore(DataStore):
     def _stamp_last_seen(stats: DeviceStatsDict) -> None:
         stats["last_seen"] = datetime.now(UTC).isoformat()
 
-    def increment_play_count(self, uuid: str) -> None:
-        stats = self.get_device_stats(uuid)
-        stats["play_count"] = stats["play_count"] + 1
-        stats["status"] = "playing"
-        self._stamp_last_seen(stats)
-        self.save_device_stats(uuid, stats)
-
-    def add_play_duration_ms(self, uuid: str, duration_ms: int) -> None:
-        stats = self.get_device_stats(uuid)
-        stats["play_duration_ms"] = stats["play_duration_ms"] + duration_ms
-        self._stamp_last_seen(stats)
-        self.save_device_stats(uuid, stats)
-
     def mark_device_status(self, uuid: str, status: str) -> None:
         stats = self.get_device_stats(uuid)
         stats["status"] = status
@@ -211,12 +189,6 @@ class JSONDataStore(DataStore):
             entry["token"] = token
 
         self._mutate_entry(uuid, mutator)
-
-    def get_dlna_name_alias(self, uuid: str) -> str | None:
-        data = self._load_data()
-        entry = data.get(uuid)
-        alias = entry.get("alias") if isinstance(entry, dict) else None
-        return alias if isinstance(alias, str) else None
 
     def save_dlna_name_alias(self, uuid: str, name: str) -> None:
         def mutator(entry: JsonObject) -> None:

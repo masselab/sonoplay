@@ -8,7 +8,8 @@ import aiohttp
 from dotmap import DotMap
 import pytest
 
-from sonoplay.plex.adapters import DlnaState, PlexDlnaAdapter, adapters
+from sonoplay.plex.adapters import PlexDlnaAdapter, adapters
+from sonoplay.plex.dlna_state import DlnaState
 from sonoplay.plex.plexserver import timeline_poll
 from sonoplay.plex.subscribe import TIMELINE_STOPPED, SubscribeManager
 
@@ -312,7 +313,7 @@ async def test_dlna_state_check_ignores_empty_state_and_callback_runs_on_adapter
     dlna_state.dlna.GetVolume = AsyncMock(return_value=SimpleNamespace(CurrentVolume="50"))
     dlna_state.dlna.GetMute = AsyncMock(return_value=SimpleNamespace(CurrentMute="0"))
 
-    with patch("sonoplay.plex.adapters.DotMap", lambda: SimpleNamespace(result=None)):
+    with patch("sonoplay.plex.dlna_state.DotMap", lambda: SimpleNamespace(result=None)):
         async with aiohttp.ClientSession() as client:
             await dlna_state.check(client, check_count=0)
 

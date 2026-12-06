@@ -8,7 +8,7 @@ from dotmap import DotMap
 from starlette.datastructures import URL
 
 if TYPE_CHECKING:
-    from sonoplay.plex.adapters import PlexLib
+    from sonoplay.plex.plex_lib import PlexLib
 
 from sonoplay.core.http import g
 from sonoplay.dlna.didl import TRANSCODED_STREAM_MIME_TYPE, build_didl_lite_metadata, mime_type_for_container
@@ -168,13 +168,6 @@ class PlayQueue:
 
     async def selected_track(self) -> DotMap:
         return await self.track(await self.selected_offset())
-
-    async def prev_track(self) -> DotMap:
-        return await self.next_track(reverse=True)
-
-    async def next_track(self, reverse: bool = False) -> DotMap:
-        direction = -1 if reverse else 1
-        return await self.track(await self.selected_offset() + direction)
 
     async def select_track_key(self, key: str) -> None:
         for idx, track in enumerate(await self.available_tracks()):

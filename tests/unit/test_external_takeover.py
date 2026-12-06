@@ -7,7 +7,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from dotmap import DotMap
 import pytest
 
-from sonoplay.plex.adapters import DlnaState, PlexDlnaAdapter, adapters
+from sonoplay.plex.adapters import PlexDlnaAdapter, adapters
+from sonoplay.plex.dlna_state import DlnaState
 from sonoplay.plex.subscribe import SubscribeManager, sub_man
 
 type AdapterFactory = Callable[..., PlexDlnaAdapter]

@@ -165,18 +165,3 @@ def clear_quirks_cache(uuid: str | None = None) -> None:
         _quirks_cache.pop(uuid, None)
     else:
         _quirks_cache.clear()
-
-
-def set_device_quirk(uuid: str, quirk: str, value: QuirkValue) -> None:
-    if quirk not in DEFAULT_QUIRKS:
-        raise ValueError(f"Unknown quirk: {quirk}")
-
-    data = settings.load_data()
-    device_data = data.get(uuid, {})
-    raw_quirks = device_data.get("quirks")
-    quirks: dict[str, JsonValue] = {k: v for k, v in raw_quirks.items()} if isinstance(raw_quirks, Mapping) else {}
-    quirks[quirk] = value
-    device_data["quirks"] = quirks
-    data[uuid] = device_data
-    settings.save_data(data)
-    clear_quirks_cache(uuid)

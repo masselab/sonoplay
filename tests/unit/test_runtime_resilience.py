@@ -11,7 +11,8 @@ from sonoplay.dlna.dlna_device import DlnaDevice, devices
 from sonoplay.dlna.virtual.devices import VirtualDlnaDevice
 from sonoplay.dlna.virtual.store import MemberCapabilityDict, VirtualDeviceDefinition
 from sonoplay.plex import plexserver
-from sonoplay.plex.adapters import DlnaState, PlexDlnaAdapter
+from sonoplay.plex.adapters import PlexDlnaAdapter
+from sonoplay.plex.dlna_state import DlnaState
 from sonoplay.plex.subscribe import SubscribeManager
 
 

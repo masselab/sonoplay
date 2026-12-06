@@ -5,7 +5,8 @@ from unittest.mock import AsyncMock, patch
 from dotmap import DotMap
 import pytest
 
-from sonoplay.plex.adapters import DlnaState, PlexDlnaAdapter
+from sonoplay.plex.adapters import PlexDlnaAdapter
+from sonoplay.plex.dlna_state import DlnaState
 
 
 def _skip_post_operation_and_auto_next_checks(change: DotMap) -> bool:

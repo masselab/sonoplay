@@ -1,6 +1,4 @@
 VERSION = "1.2.5"
-LICENSE = "GPL-3.0"
-PRODUCT = "SonoPlay"
 
 
 def print_banner() -> None:

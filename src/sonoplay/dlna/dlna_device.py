@@ -438,12 +438,6 @@ class DlnaDeviceService:
             self._subscribe_failing = True
         return False
 
-    def needs_resubscription(self) -> bool:
-        if self._subscription_expiry is None:
-            return False
-        margin = timedelta(seconds=self._resubscribe_margin_seconds)
-        return datetime.now(UTC) >= (self._subscription_expiry - margin)
-
     async def get_spec(self, client: aiohttp.ClientSession | None = None) -> DotMap:
         if self._spec_info is not None:
             return self._spec_info

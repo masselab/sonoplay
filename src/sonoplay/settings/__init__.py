@@ -24,20 +24,24 @@ from sonoplay.settings.datastore import (
 logger = logging.getLogger(__name__)
 
 
-def _dump_json_to_disk[V: JsonValue](file: TextIO, data: Mapping[str, V]) -> None:
-    json.dump(data, file, indent=4)
+def _write_text_to_disk(file: TextIO, text: str) -> None:
+    file.write(text)
     file.flush()
     os.fsync(file.fileno())
 
 
 def atomic_write_json[V: JsonValue](path: Path, data: Mapping[str, V]) -> None:
+    atomic_write_text(path, json.dumps(data, indent=4))
+
+
+def atomic_write_text(path: Path, text: str) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     sibling_temp_path = path.with_suffix(path.suffix + ".tmp")
 
     try:
         with open(sibling_temp_path, mode="w") as f:
-            _dump_json_to_disk(f, data)
+            _write_text_to_disk(f, text)
         os.replace(sibling_temp_path, path)
     except PermissionError:
         logger.warning(
@@ -45,7 +49,7 @@ def atomic_write_json[V: JsonValue](path: Path, data: Mapping[str, V]) -> None:
             path.parent,
         )
         with open(path, mode="w") as f:
-            _dump_json_to_disk(f, data)
+            _write_text_to_disk(f, text)
     except Exception:
         if sibling_temp_path.exists():
             try:
@@ -53,6 +57,12 @@ def atomic_write_json[V: JsonValue](path: Path, data: Mapping[str, V]) -> None:
             except Exception as e:
                 logger.debug("Expected cleanup error removing temp file: %s", e)
         raise
+
+
+def quarantine_corrupt_file(path: Path) -> None:
+    quarantined = path.with_name(f"{path.name}.corrupt-{datetime.now(UTC):%Y%m%dT%H%M%SZ}")
+    os.replace(path, quarantined)
+    logger.error("%s is not valid JSON; moved it to %s and starting from an empty store", path, quarantined)
 
 
 DEFAULT_STATS: DeviceStatsDict = {
@@ -104,13 +114,14 @@ class Settings(BaseSettings):
         alias = data.get(uuid, {}).get("alias", None)
         if alias is not None:
             return str(alias)
-        if not settings.aliases:
-            return name
-        aliases = settings.aliases.split(",")
-        for alias in aliases:
-            k, v = alias.split(":")
-            if k.strip() in [uuid.strip(), name.strip(), ip.strip()]:
-                return v.strip()
+        candidates = {uuid.strip(), name.strip(), ip.strip()}
+        for entry in filter(None, (part.strip() for part in self.aliases.split(","))):
+            key, separator, value = entry.rpartition(":")
+            if not separator or not key.strip() or not value.strip():
+                logger.warning("ignoring malformed ALIASES entry %r (expected key:alias)", entry)
+                continue
+            if key.strip() in candidates:
+                return value.strip()
         return name
 
     def save_dlna_name_alias(self, uuid: str, alias: str) -> None:
@@ -135,12 +146,11 @@ class Settings(BaseSettings):
             try:
                 with open(p) as f:
                     loaded: DataStoreMap = json.load(f)
-                    object.__setattr__(self, "_data_cache", loaded)
-                    return loaded
-            except Exception:
-                fallback: DataStoreMap = {}
-                object.__setattr__(self, "_data_cache", fallback)
-                return fallback
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                quarantine_corrupt_file(p)
+                loaded = {}
+            object.__setattr__(self, "_data_cache", loaded)
+            return loaded
 
     def save_data(self, data: DataStoreMap) -> None:
         with data_file_lock:

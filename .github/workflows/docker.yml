@@ -28,7 +28,7 @@ jobs:
           enable-cache: true
 
       - name: Lint
-        run: uv run --frozen ruff check src tests
+        run: uv run --frozen ruff check .
 
       - name: Type check
         run: uv run --frozen pyrefly check

@@ -15,18 +15,19 @@ from sonoplay.core.tasks import spawn
 from sonoplay.dlna.device_events import announce_device_disconnected
 from sonoplay.dlna.dlna_device import ActionFieldValue, DlnaDevice
 from sonoplay.dlna.dlna_device import devices as physical_devices
-from sonoplay.dlna.virtual.volume import (
+from sonoplay.dlna.volume import (
     GROUP_VOLUME_MAX,
     GROUP_VOLUME_MIN,
+    convert_volume,
     map_device_to_group_volume,
     map_volume_to_device,
 )
+from sonoplay.dlna.xml import extract_value
 from sonoplay.plex import pin_login
 from sonoplay.plex.adapters import PlexDlnaAdapter, adapter_by_device, adapters, remove_adapter
 from sonoplay.plex.gdm import PlexGDM
 from sonoplay.settings import atomic_write_text, quarantine_corrupt_file, settings
 from sonoplay.settings.datastore import JsonValue
-from sonoplay.utils import convert_volume, extract_value
 
 logger = logging.getLogger(__name__)
 

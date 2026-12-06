@@ -16,21 +16,21 @@ from dotmap import DotMap
 if TYPE_CHECKING:
     pass
 
+from sonoplay.core.http import g
 from sonoplay.core.tasks import spawn_on
 from sonoplay.dlna.device_events import announce_device_disconnected
 from sonoplay.dlna.discover import guess_local_ip
 from sonoplay.dlna.quirks import get_device_quirks
-from sonoplay.plex.adapters import adapters, remove_adapter
-from sonoplay.settings import settings
-from sonoplay.utils import (
+from sonoplay.dlna.xml import (
     UPNP_AVT_SERVICE_TYPE,
     UPNP_RC_SERVICE_TYPE,
     XmlValue,
     escape_bare_ampersands,
     extract_value,
-    g,
     xml2dict,
 )
+from sonoplay.plex.adapters import adapters, remove_adapter
+from sonoplay.settings import settings
 
 logger = logging.getLogger(__name__)
 

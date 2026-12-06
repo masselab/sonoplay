@@ -5,9 +5,10 @@ import logging
 import socket
 from typing import override
 
+from sonoplay.core.net import DatagramTransportLike
 from sonoplay.core.tasks import spawn
+from sonoplay.plex.headers import PlexDeviceLike
 from sonoplay.settings import settings
-from sonoplay.utils import DatagramTransportLike, PlexDeviceLike
 
 logger = logging.getLogger(__name__)
 

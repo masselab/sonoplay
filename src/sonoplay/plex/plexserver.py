@@ -50,13 +50,12 @@ from sonoplay.dlna.dlna_device import (
     get_device_data,
 )
 from sonoplay.dlna.registry import get_device_by_uuid
-from sonoplay.dlna.virtual.devices import (
+from sonoplay.dlna.virtual.devices import VirtualDeviceSummaryDict, VirtualDlnaDevice
+from sonoplay.dlna.virtual.registry import (
     CapabilityMismatchError,
     PhysicalDeviceSnapshotDict,
     UnknownMemberError,
     VirtualDeviceError,
-    VirtualDeviceSummaryDict,
-    VirtualDlnaDevice,
     create_virtual_device,
     delete_virtual_device,
     list_physical_device_snapshots,

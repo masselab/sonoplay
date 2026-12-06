@@ -5,8 +5,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from sonoplay.dlna.virtual import devices as virtual
-from sonoplay.dlna.virtual.devices import MemberCapabilityDict, VirtualDeviceDefinition, VirtualDlnaDevice
+from sonoplay.dlna.virtual import registry, store
+from sonoplay.dlna.virtual.devices import VirtualDlnaDevice
+from sonoplay.dlna.virtual.store import MemberCapabilityDict, VirtualDeviceDefinition
 from sonoplay.settings import Settings
 from sonoplay.settings.datastore import JsonValue
 
@@ -57,20 +58,21 @@ def _heterogeneous_definition() -> VirtualDeviceDefinition:
 
 @pytest.fixture
 def isolated_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    store = tmp_path / "virtual_devices.json"
-    monkeypatch.setattr(virtual, "_store_path", lambda: store)
-    monkeypatch.setattr(virtual, "_virtual_devices", {})
-    monkeypatch.setattr(virtual, "_ensure_virtual_runtime", AsyncMock())
+    store_file = tmp_path / "virtual_devices.json"
+    monkeypatch.setattr(registry, "store_path", lambda: store_file)
+    monkeypatch.setattr(store, "store_path", lambda: store_file)
+    monkeypatch.setattr(registry, "_virtual_devices", {})
+    monkeypatch.setattr(registry, "_ensure_virtual_runtime", AsyncMock())
     monkeypatch.setattr(VirtualDlnaDevice, "refresh_member_snapshot", AsyncMock())
     monkeypatch.setattr(VirtualDlnaDevice, "summary", AsyncMock(return_value={}))
-    return store
+    return store_file
 
 
 async def test_rename_keeps_heterogeneous_volume_data(isolated_registry: Path) -> None:
     device = VirtualDlnaDevice(_heterogeneous_definition())
-    virtual._virtual_devices[device.uuid] = device
+    registry._virtual_devices[device.uuid] = device
 
-    await virtual.update_virtual_device(device.uuid, name="Downstairs")
+    await registry.update_virtual_device(device.uuid, name="Downstairs")
 
     [stored] = _stored_json(isolated_registry)
     assert stored["name"] == "Downstairs"
@@ -81,19 +83,19 @@ async def test_rename_keeps_heterogeneous_volume_data(isolated_registry: Path) -
 async def test_corrupt_registry_is_quarantined(isolated_registry: Path) -> None:
     await asyncio.to_thread(isolated_registry.write_text, "[{")
 
-    assert await virtual._read_store() == []
+    assert await store.read_store() == []
     assert list(isolated_registry.parent.glob("virtual_devices.json.corrupt-*"))
 
 
 async def test_deleting_a_group_releases_its_members(isolated_registry: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(virtual, "announce_device_disconnected", AsyncMock())
-    monkeypatch.setattr(virtual, "settings", MagicMock())
+    monkeypatch.setattr(registry, "announce_device_disconnected", AsyncMock())
+    monkeypatch.setattr(registry, "settings", MagicMock())
     device = VirtualDlnaDevice(_heterogeneous_definition())
-    virtual._virtual_devices[device.uuid] = device
+    registry._virtual_devices[device.uuid] = device
     member = MagicMock()
     device._attached_adapters["uuid:a"] = member
 
-    await virtual.delete_virtual_device(device.uuid)
+    await registry.delete_virtual_device(device.uuid)
 
     member.detach_virtual_controller.assert_called_once_with(device)
     assert _stored_json(isolated_registry) == []

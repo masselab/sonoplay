@@ -8,7 +8,8 @@ import pytest
 
 from sonoplay.core.tasks import cancel_background_tasks, spawn
 from sonoplay.dlna.dlna_device import DlnaDevice, devices
-from sonoplay.dlna.virtual.devices import MemberCapabilityDict, VirtualDeviceDefinition, VirtualDlnaDevice
+from sonoplay.dlna.virtual.devices import VirtualDlnaDevice
+from sonoplay.dlna.virtual.store import MemberCapabilityDict, VirtualDeviceDefinition
 from sonoplay.plex import plexserver
 from sonoplay.plex.adapters import DlnaState, PlexDlnaAdapter
 from sonoplay.plex.subscribe import SubscribeManager

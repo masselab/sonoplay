@@ -38,18 +38,18 @@ def loading_adapter(monkeypatch: pytest.MonkeyPatch, uninitialized_adapter: Plex
 
 
 def test_premature_stopped_with_target_uri_keeps_uri_confirmation(loading_adapter):
-    loading_adapter.state_changed_callback(
-        DotMap(state="STOPPED", current_uri=NEW_URI, old={"state": "TRANSITIONING", "current_uri": OLD_URI})
+    loading_adapter._on_state_change(
+        DotMap(state="STOPPED", current_uri=NEW_URI, old={"state": "TRANSITIONING", "current_uri": OLD_URI}), None
     )
     assert loading_adapter._active_operation_uri_confirmed
 
-    loading_adapter.state_changed_callback(DotMap(state="PLAYING", old={"state": "TRANSITIONING"}))
+    loading_adapter._on_state_change(DotMap(state="PLAYING", old={"state": "TRANSITIONING"}), None)
     assert loading_adapter._active_operation_state_confirmed
     assert loading_adapter._active_operation_event.is_set()
 
 
 def test_premature_stopped_for_another_uri_confirms_nothing(loading_adapter):
-    loading_adapter.state_changed_callback(DotMap(state="STOPPED", current_uri=OLD_URI, old={"state": "TRANSITIONING"}))
+    loading_adapter._on_state_change(DotMap(state="STOPPED", current_uri=OLD_URI, old={"state": "TRANSITIONING"}), None)
     assert not loading_adapter._active_operation_uri_confirmed
 
 
@@ -62,10 +62,10 @@ def test_poll_still_playing_previous_track_does_not_confirm_track_switch(loading
     )
     new_track_starts = DotMap(state="PLAYING", old={"state": "TRANSITIONING"})
 
-    loading_adapter.state_changed_callback(poll_started_before_set_uri)
-    loading_adapter.state_changed_callback(poll_sees_new_uri_still_loading)
+    loading_adapter._on_state_change(poll_started_before_set_uri, None)
+    loading_adapter._on_state_change(poll_sees_new_uri_still_loading, None)
     assert not loading_adapter._active_operation_event.is_set()
 
-    loading_adapter.state_changed_callback(new_track_starts)
+    loading_adapter._on_state_change(new_track_starts, None)
     assert loading_adapter._active_operation_state_confirmed
     assert loading_adapter._active_operation_event.is_set()

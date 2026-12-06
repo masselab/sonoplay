@@ -1094,23 +1094,6 @@ async def _ensure_virtual_runtime(device: VirtualDlnaDevice) -> None:
 async def _stop_virtual_runtime(uuid_value: str, device: VirtualDlnaDevice | None = None) -> None:
     adapter = adapters.get(uuid_value)
     if adapter is not None:
-        try:
-            adapter.state.state = "STOPPED"
-            adapter.state._thread_should_stop = True
-            running_loop = getattr(adapter.state, "running_loop", None)
-            looping_event = getattr(adapter.state, "looping_wait_event", None)
-            if running_loop is not None and not running_loop.is_closed():
-
-                def _wake() -> None:
-                    if looping_event is not None:
-                        looping_event.set()
-
-                running_loop.call_soon_threadsafe(_wake)
-            elif looping_event is not None:
-                looping_event.set()
-        except Exception as e:
-            logger.debug("Expected cleanup error during adapter wakeup: %s", e)
-        adapter.queue = None
         await remove_adapter(adapter)
 
     if device is None:

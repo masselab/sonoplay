@@ -10,6 +10,7 @@ from sonoplay.core.tasks import cancel_background_tasks, spawn
 from sonoplay.dlna.dlna_device import DlnaDevice, devices
 from sonoplay.dlna.virtual.devices import MemberCapabilityDict, VirtualDeviceDefinition, VirtualDlnaDevice
 from sonoplay.plex import plexserver
+from sonoplay.plex.adapters import DlnaState, PlexDlnaAdapter
 from sonoplay.plex.subscribe import SubscribeManager
 
 
@@ -145,3 +146,31 @@ async def test_renderer_that_moved_replaces_its_stale_entry() -> None:
 
     old.remove_self.assert_awaited_once()
     assert [device.location_url for device in devices if device.uuid == "uuid:moved"] == [moved_location]
+
+
+def test_closed_dlna_state_never_restarts_its_polling_thread() -> None:
+    state = object.__new__(DlnaState)
+    state._closed = True
+    state.looping_thread = None
+
+    state.start_looping()
+
+    assert state.looping_thread is None
+
+
+async def test_skipping_a_rejected_track_releases_the_pending_transport_operation(
+    uninitialized_adapter: PlexDlnaAdapter,
+) -> None:
+    adapter = uninitialized_adapter
+    adapter.dlna = MagicMock()
+    settle = asyncio.Event()
+    adapter._active_operation_event = settle
+    adapter._transport_cancel_requested = False
+    adapter.next = AsyncMock()
+
+    adapter._skip_track_rejected_after_transcode()
+    await asyncio.sleep(0)
+
+    assert settle.is_set()
+    assert adapter._transport_cancel_requested
+    adapter.next.assert_awaited_once()

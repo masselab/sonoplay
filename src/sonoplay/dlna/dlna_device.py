@@ -750,10 +750,6 @@ class DlnaDevice:
         self.stop_subscribe()
         adapter = adapters.get(self.uuid)
         if adapter is not None and adapter.dlna is self:
-            adapter.state.state = "STOPPED"
-            adapter.state._thread_should_stop = True
-            adapter.state._wakeup_loop()
-            adapter.queue = None
             await remove_adapter(adapter)
         settings.mark_device_status(self.uuid, "offline")
         await announce_device_disconnected(self)

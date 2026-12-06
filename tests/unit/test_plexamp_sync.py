@@ -294,7 +294,9 @@ async def test_timeline_poll_caps_wait_and_touches_access_time(make_adapter: Ada
 
 
 @pytest.mark.asyncio
-async def test_dlna_state_check_ignores_empty_state_and_callback_is_threadsafe(make_adapter: AdapterFactory) -> None:
+async def test_dlna_state_check_ignores_empty_state_and_callback_runs_on_adapter_loop(
+    make_adapter: AdapterFactory,
+) -> None:
     adapter = make_adapter(uuid="dev-check", state_str="PLAYING", has_queue=True)
     dlna_state = adapter.state
     dlna_state.begin_change_session = MagicMock()
@@ -330,11 +332,11 @@ async def test_dlna_state_check_ignores_empty_state_and_callback_is_threadsafe(m
     adapter.loop = mock_loop
 
     changed = DotMap({"current_uri": "http://example.com/track.flac", "state": "PLAYING"})
-    with patch("sonoplay.plex.adapters.asyncio.run_coroutine_threadsafe") as mock_rcts:
-        adapter.state_changed_callback(changed, polled_transport=("http://example.com/track.flac", "PLAYING"))
-        mock_rcts.call_args[0][0].close()
+    polled = ("http://example.com/track.flac", "PLAYING")
+    adapter.state_changed_callback(changed, polled_transport=polled)
 
-    mock_loop.call_soon_threadsafe.assert_called_once_with(event.set)
+    mock_loop.call_soon_threadsafe.assert_called_once_with(adapter._on_state_change, changed, polled)
+    assert not event.is_set()
 
 
 @pytest.mark.asyncio

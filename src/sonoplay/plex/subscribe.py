@@ -10,10 +10,12 @@ from sonoplay.core.http import g
 from sonoplay.dlna.device_events import on_device_disconnected
 from sonoplay.dlna.dlna_device import DlnaDevice, devices
 from sonoplay.dlna.registry import get_device_by_uuid
+from sonoplay.dlna.transport_state import TransportState
 from sonoplay.dlna.virtual.devices import VirtualDlnaDevice
 from sonoplay.dlna.virtual.registry import list_virtual_devices
 from sonoplay.plex.adapters import AdapterStateDict, adapter_by_device, adapters
 from sonoplay.plex.headers import pms_header, subscriber_send_headers
+from sonoplay.plex.play_state import PlexPlayState
 from sonoplay.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -61,7 +63,7 @@ def format_timeline_state(state: AdapterStateDict) -> str:
 class SubscribeManager:
     subscribers: dict[str, list["Subscriber"]] = {}
     running: bool = True
-    last_server_notify_state: dict[str, str] = {}
+    last_server_notify_state: dict[str, PlexPlayState] = {}
     _cleanup_task: asyncio.Task[None] | None = None
 
     @property
@@ -77,7 +79,7 @@ class SubscribeManager:
             subs = self.subscribers.get(target_uuid, [])
             stale = []
             for sub in subs:
-                last_seen = getattr(sub, "last_seen", None)
+                last_seen = sub.last_seen
                 if last_seen is None or (now - last_seen) > ttl:
                     stale.append(sub)
 
@@ -115,7 +117,7 @@ class SubscribeManager:
         self._cleanup_task = asyncio.create_task(self._cleanup_loop())
 
     async def stop_cleanup_task(self) -> None:
-        if hasattr(self, "_cleanup_task") and self._cleanup_task:
+        if self._cleanup_task:
             self._cleanup_task.cancel()
             try:
                 await self._cleanup_task
@@ -196,7 +198,7 @@ class SubscribeManager:
             return
         if adapter.plex_state is None:
             return
-        if self.last_server_notify_state.get(device.uuid, "") == adapter.plex_state == "stopped" and not force:
+        if self.last_server_notify_state.get(device.uuid) == adapter.plex_state == PlexPlayState.STOPPED and not force:
             return
         self.last_server_notify_state[device.uuid] = adapter.plex_state
         pms_state = await adapter.get_pms_state()
@@ -231,11 +233,10 @@ class SubscribeManager:
         adapter = await adapter_by_device(device)
         if adapter.no_notice:
             return None
-        transitioning = adapter.queue is not None and (
-            adapter._transport_state_override is not None or adapter._auto_next_in_flight
-        )
+        transitioning = adapter.queue is not None and adapter.is_changing_track
         if not transitioning and (
-            adapter.state.state in ("STOPPED", "NO_MEDIA_PRESENT", None) or adapter.queue is None
+            adapter.state.state in (TransportState.STOPPED, TransportState.NO_MEDIA_PRESENT, None)
+            or adapter.queue is None
         ):
             return TIMELINE_STOPPED
         state = await adapter.get_state()

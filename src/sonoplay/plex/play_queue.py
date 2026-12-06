@@ -176,9 +176,9 @@ class PlayQueue:
                 break
 
     def _transcode_client_identifier(self) -> str:
-        client_id = getattr(self.plex_lib, "client_identifier", None)
-        if not client_id and hasattr(self.plex_lib, "device") and self.plex_lib.device:
-            client_id = getattr(self.plex_lib.device, "uuid", DEFAULT_TRANSCODE_CLIENT_IDENTIFIER)
+        client_id = self.plex_lib.client_identifier
+        if not client_id and self.plex_lib.device:
+            client_id = self.plex_lib.device.uuid
         return client_id or DEFAULT_TRANSCODE_CLIENT_IDENTIFIER
 
     def build_transcode_url(self, track: DotMap) -> str:
@@ -210,7 +210,7 @@ class PlayQueue:
 
     def url_for_track(self, track: DotMap, force_transcode: bool = False) -> str:
         if force_transcode:
-            logger.info("Using Plex transcode for high-bitrate track: %s", getattr(track, "title", "Unknown"))
+            logger.info("Using Plex transcode for high-bitrate track: %s", track.get("title", "Unknown"))
             return self.build_transcode_url(track)
 
         return self._build_stream_url(track.Media[0].Part[0].key)
@@ -218,7 +218,7 @@ class PlayQueue:
     def _album_art_uri_for_track(self, track: DotMap) -> str | None:
         artwork_path: str | None = None
         for attr in ("thumb", "parentThumb", "grandparentThumb", "art"):
-            candidate = getattr(track, attr, None)
+            candidate = track.get(attr)
             if isinstance(candidate, str) and candidate:
                 artwork_path = candidate
                 break
@@ -228,33 +228,31 @@ class PlayQueue:
             return artwork_path
         if self.plex_lib is None:
             return None
-        if not settings.pms_address and not (
-            getattr(self.plex_lib, "protocol", None) and getattr(self.plex_lib, "address", None)
-        ):
+        if not settings.pms_address and not (self.plex_lib.protocol and self.plex_lib.address):
             return None
         return self.plex_lib.build_url(artwork_path, token=True)
 
     @staticmethod
     def _source_mime_type(track: DotMap) -> str:
         part = None
-        media = track.Media[0] if hasattr(track, "Media") and track.Media else None
-        if media is not None and hasattr(media, "Part") and media.Part:
+        media = track.Media[0] if track.get("Media") else None
+        if media is not None and media.get("Part"):
             part = media.Part[0]
-        container = getattr(part, "container", None) or getattr(media, "container", None)
+        container = (part.get("container") if part else None) or (media.get("container") if media else None)
         return mime_type_for_container(container)
 
     def metadata_for_track(self, track: DotMap, url: str, force_transcode: bool = False) -> str:
         served_mime_type = TRANSCODED_STREAM_MIME_TYPE if force_transcode else self._source_mime_type(track)
 
         metadata_samsung_renderers_require_for_set_av_transport_uri = build_didl_lite_metadata(
-            item_id=getattr(track, "ratingKey", None),
-            title=getattr(track, "title", None) or "Unknown Title",
+            item_id=track.get("ratingKey"),
+            title=track.get("title") or "Unknown Title",
             url=url,
             mime_type=served_mime_type,
-            artist=getattr(track, "grandparentTitle", None),
-            album=getattr(track, "parentTitle", None),
+            artist=track.get("grandparentTitle"),
+            album=track.get("parentTitle"),
             album_art_uri=self._album_art_uri_for_track(track),
-            duration_ms=getattr(track, "duration", None),
+            duration_ms=track.get("duration"),
         )
         return metadata_samsung_renderers_require_for_set_av_transport_uri
 
@@ -266,15 +264,15 @@ class PlayQueue:
             return True
 
         try:
-            media = track.Media[0] if hasattr(track, "Media") and track.Media else None
+            media = track.Media[0] if track.get("Media") else None
             if not media:
                 return True
 
-            bitrate = getattr(media, "bitrate", None)
+            bitrate = media.get("bitrate")
             if bitrate and threshold_kbps and bitrate > threshold_kbps:
                 return False
 
-            sample_rate = getattr(media, "audioSampleRate", None)
+            sample_rate = media.get("audioSampleRate")
             if sample_rate and sample_limit_hz and sample_rate > sample_limit_hz:
                 return False
 
@@ -319,7 +317,7 @@ class PlayQueue:
         async with g.http.get(str(url), headers=self.plex_lib.request_headers(accept_json=True)) as res:
             res.raise_for_status()
             info = DotMap((await res.json())["MediaContainer"])
-            new_items = list(getattr(info, "Metadata", []))
+            new_items = list(info.get("Metadata", []))
             if after:
                 current_info.Metadata += new_items
                 logger.debug("queue %s append %d items", self.container_key, len(new_items))
@@ -361,12 +359,12 @@ class PlayQueue:
             "playQueueID": info_obj.playQueueID,
             "playQueueVersion": info_obj.playQueueVersion,
             "playQueueItemID": track.playQueueItemID,
-            "title": getattr(track, "title", None),
-            "artist": getattr(track, "grandparentTitle", None),
-            "album": getattr(track, "parentTitle", None),
-            "thumb": getattr(track, "thumb", None),
-            "art": getattr(track, "art", None),
-            "grandparentThumb": getattr(track, "grandparentThumb", None),
-            "parentThumb": getattr(track, "parentThumb", None),
+            "title": track.get("title"),
+            "artist": track.get("grandparentTitle"),
+            "album": track.get("parentTitle"),
+            "thumb": track.get("thumb"),
+            "art": track.get("art"),
+            "grandparentThumb": track.get("grandparentThumb"),
+            "parentThumb": track.get("parentThumb"),
         }
         return info

@@ -8,6 +8,7 @@ from dotmap import DotMap
 
 from sonoplay.dlna.dlna_device import ActionFieldValue, DlnaDevice
 from sonoplay.dlna.dlna_device import devices as physical_devices
+from sonoplay.dlna.transport_state import TransportState
 from sonoplay.dlna.virtual.store import (
     CapabilitySnapshotDict,
     MemberSnapshotDict,
@@ -25,17 +26,19 @@ from sonoplay.dlna.xml import extract_value
 from sonoplay.plex import pin_login
 from sonoplay.plex.adapters import PlexDlnaAdapter, adapter_by_device
 from sonoplay.settings import settings
+from sonoplay.settings.datastore import DeviceStatus
 
 logger = logging.getLogger(__name__)
 
 SOLO_STOP_SETTLE_SECONDS = 0.3
+PLAY_DELAY_WITHOUT_CAN_PLAY_POLLING_SECONDS = 0.1
 
 
 class MemberDetailDict(TypedDict):
     uuid: str
     name: str
     ip: str | None
-    status: str
+    status: DeviceStatus
     available: bool
     play_count: int
     play_duration_ms: int
@@ -123,9 +126,14 @@ class VirtualDlnaDevice:
         self.member_capabilities = dict(definition.member_capabilities)
         metadata = definition.metadata or {}
         self._metadata = metadata
+        self.manufacturer = ""
         self.model = metadata.get("model", f"{self.name} (Virtual Group)")
         self.ip = metadata.get("ip", "virtual")
         self.services = metadata.get("services", [])
+
+    async def wait_for_can_play(self, client: aiohttp.ClientSession | None = None, max_wait: float = 5.0) -> bool:
+        await asyncio.sleep(PLAY_DELAY_WITHOUT_CAN_PLAY_POLLING_SECONDS)
+        return True
 
     async def _resolve_members(self) -> tuple[list["DlnaDevice"], list[str]]:
         resolved: list[DlnaDevice] = []
@@ -308,9 +316,9 @@ class VirtualDlnaDevice:
 
     @staticmethod
     def _is_playing_solo(adapter: "PlexDlnaAdapter") -> bool:
-        state_value = getattr(adapter.state, "state", None)
+        state_value = adapter.state.state
         stats = adapter.stats_snapshot()
-        return (state_value == "PLAYING") or (stats.get("status") == "playing")
+        return (state_value == TransportState.PLAYING) or (stats.get("status") == DeviceStatus.PLAYING)
 
     async def _stop_solo_playback_so_group_start_owns_transport_state(
         self, resolved: list["DlnaDevice"], member_adapters: list["PlexDlnaAdapter"]
@@ -321,7 +329,7 @@ class VirtualDlnaDevice:
                 handoff_adapters.append((device, adapter))
 
         for device, adapter in handoff_adapters:
-            elapsed_ms = getattr(adapter.state, "elapsed", 0) or 0
+            elapsed_ms = adapter.state.elapsed
             logger.info(
                 "virtual group %s: stopping solo playback on %s before group start (elapsed=%dms)",
                 self.name,
@@ -389,9 +397,9 @@ class VirtualDlnaDevice:
             volume_value,
             100,
             0,
-            getattr(device, "volume_max", 100),
-            getattr(device, "volume_min", 0),
-            getattr(device, "volume_step", 1),
+            device.volume_max,
+            device.volume_min,
+            device.volume_step,
         )
 
     def _group_volume_for_device_volume(self, device: "DlnaDevice", device_volume: int) -> int:
@@ -410,7 +418,7 @@ class VirtualDlnaDevice:
             try:
                 info = await device.GetVolume(client=client)
                 if info is not None:
-                    raw_vol = extract_value(getattr(info, "CurrentVolume", 0), 0)
+                    raw_vol = extract_value(info.get("CurrentVolume", 0), 0)
                     if isinstance(raw_vol, (int, float, str)):
                         volumes.append(self._group_volume_for_device_volume(device, int(raw_vol)))
             except Exception:
@@ -429,7 +437,9 @@ class VirtualDlnaDevice:
         for device in active_devices:
             try:
                 info = await device.GetMute(client=client)
-                muted_val = extract_value(getattr(info, "CurrentMute", False), False)
+                if info is None:
+                    continue
+                muted_val = extract_value(info.get("CurrentMute", False), False)
                 if isinstance(muted_val, str):
                     muted_val = muted_val.lower() in {"1", "true", "yes"}
                 any_muted = any_muted or bool(muted_val)
@@ -443,47 +453,36 @@ class VirtualDlnaDevice:
 
     async def GetTransportInfo(self, client: aiohttp.ClientSession | None = None) -> DotMap:
         if self._must_hide_members_solo_playback_from_group_stats:
-            return DotMap(CurrentTransportState="STOPPED")
+            return DotMap(CurrentTransportState=TransportState.STOPPED)
 
         adapter = await adapter_by_device(self)
-        override_state = getattr(adapter, "_transport_state_override", None)
+        override_before_polling_members = adapter.transport_operation().override
         expected_uri = self._active_target_uri
         info = await self._aggregate_first(lambda device: device.GetTransportInfo(client=client))
 
         state_val: str | None = None
         if info is not None:
-            raw_state = extract_value(getattr(info, "CurrentTransportState", None), None)
+            raw_state = extract_value(info.get("CurrentTransportState"), None)
             if raw_state is not None:
                 state_val = str(raw_state).upper()
 
         member_state = await self._summarize_member_state(expected_uri)
         state_val = self._prioritize_state(state_val, member_state)
 
-        if override_state:
-            override_val = override_state.get("state", "TRANSITIONING").upper()
-            state_val = self._prioritize_state(state_val, override_val)
+        operation = adapter.transport_operation()
+        playing_once_confirmed = TransportState.PLAYING if operation.state_confirmed else TransportState.TRANSITIONING
+
+        if override_before_polling_members:
+            state_val = self._prioritize_state(state_val, override_before_polling_members["state"])
 
         if not state_val:
-            if expected_uri:
-                state_val = (
-                    "PLAYING" if getattr(adapter, "_active_operation_state_confirmed", False) else "TRANSITIONING"
-                )
-            else:
-                state_val = "STOPPED"
+            state_val = playing_once_confirmed if expected_uri else TransportState.STOPPED
 
-        if (
-            state_val == "STOPPED"
-            and expected_uri
-            and (
-                getattr(adapter, "_active_operation_id", 0) or getattr(adapter, "_active_operation_state_ready", False)
-            )
-        ):
-            state_val = "PLAYING" if getattr(adapter, "_active_operation_state_confirmed", False) else "TRANSITIONING"
+        if state_val == TransportState.STOPPED and expected_uri and operation.in_progress:
+            state_val = playing_once_confirmed
 
-        if getattr(adapter, "_active_operation_target_paused", False):
-            state_val = (
-                "PAUSED_PLAYBACK" if getattr(adapter, "_active_operation_state_confirmed", False) else "TRANSITIONING"
-            )
+        if operation.target_paused:
+            state_val = TransportState.PAUSED_PLAYBACK if operation.state_confirmed else TransportState.TRANSITIONING
 
         if info is None:
             info = DotMap()
@@ -496,16 +495,16 @@ class VirtualDlnaDevice:
             return DotMap(RelTime="00:00:00", TrackDuration="00:00:00", TrackURI="")
 
         adapter = await adapter_by_device(self)
-        override_state = getattr(adapter, "_transport_state_override", None)
+        override_state = adapter.transport_operation().override
         current_uri = None
         if override_state:
-            current_uri = override_state.get("current_uri") or self._active_target_uri
+            current_uri = override_state["current_uri"] or self._active_target_uri
         else:
             current_uri = self._active_target_uri
 
         def _duration_from_track() -> str:
-            duration_ms = getattr(getattr(adapter, "current_track_info", None), "duration", None)
-            return self._format_ms(duration_ms)
+            track = adapter.current_track_info
+            return self._format_ms(track.get("duration") if track else None)
 
         if override_state:
             track_duration = _duration_from_track()
@@ -524,23 +523,23 @@ class VirtualDlnaDevice:
             )
 
         if current_uri:
-            reported_uri = extract_value(getattr(info, "TrackURI", None), "")
+            reported_uri = extract_value(info.get("TrackURI"), "")
             if reported_uri != current_uri:
                 info.TrackURI = current_uri
 
-        if not getattr(info, "TrackDuration", None):
+        if not info.get("TrackDuration"):
             info.TrackDuration = _duration_from_track()
 
         return info
 
     @staticmethod
     def _state_priority(state: str | None) -> int:
-        priority_map = {
-            "PLAYING": 500,
-            "PAUSED_PLAYBACK": 400,
-            "TRANSITIONING": 300,
-            "STOPPED": 150,
-            "NO_MEDIA_PRESENT": 100,
+        priority_map: dict[str, int] = {
+            TransportState.PLAYING: 500,
+            TransportState.PAUSED_PLAYBACK: 400,
+            TransportState.TRANSITIONING: 300,
+            TransportState.STOPPED: 150,
+            TransportState.NO_MEDIA_PRESENT: 100,
         }
         if state is None:
             return 0
@@ -568,14 +567,14 @@ class VirtualDlnaDevice:
         best_score = -1
         for device in active_devices:
             adapter = await adapter_by_device(device)
-            raw_state = getattr(adapter.state, "state", None)
+            raw_state = adapter.state.state
             if raw_state is None:
                 continue
             normalized = raw_state.upper()
             if not normalized:
                 continue
             score = self._state_priority(normalized)
-            current_uri = getattr(adapter.state, "current_uri", None)
+            current_uri = adapter.state.current_uri
             if expected_uri:
                 if current_uri == expected_uri:
                     score += 1000
@@ -620,32 +619,32 @@ class VirtualDlnaDevice:
             if device is not None:
                 adapter = await adapter_by_device(device)
                 stats = adapter.stats_snapshot()
-                state_value = getattr(adapter.state, "state", None)
+                state_value = adapter.state.state
                 normalized_state = state_value.upper() if state_value else None
-                current_uri = getattr(adapter.state, "current_uri", None)
-                elapsed_ms = getattr(adapter.state, "elapsed", 0) or 0
-                status = stats.get("status", "offline")
+                current_uri = adapter.state.current_uri
+                elapsed_ms = adapter.state.elapsed
+                status = stats.get("status", DeviceStatus.OFFLINE)
 
-                if normalized_state == "PLAYING":
-                    status = "playing"
-                elif normalized_state == "PAUSED_PLAYBACK":
-                    status = "paused"
-                elif normalized_state == "TRANSITIONING":
+                if normalized_state == TransportState.PLAYING:
+                    status = DeviceStatus.PLAYING
+                elif normalized_state == TransportState.PAUSED_PLAYBACK:
+                    status = DeviceStatus.PAUSED
+                elif normalized_state == TransportState.TRANSITIONING:
                     if self._group_session_active or (expected_uri and current_uri == expected_uri):
-                        status = "playing"
-                    elif status == "offline":
-                        status = "online"
-                elif normalized_state == "STOPPED" and self._group_session_active:
+                        status = DeviceStatus.PLAYING
+                    elif status == DeviceStatus.OFFLINE:
+                        status = DeviceStatus.ONLINE
+                elif normalized_state == TransportState.STOPPED and self._group_session_active:
                     if expected_uri and current_uri == expected_uri and elapsed_ms > 0:
-                        status = "playing"
+                        status = DeviceStatus.PLAYING
 
-                if status in {"online", "offline"} and self._group_session_active:
+                if status in {DeviceStatus.ONLINE, DeviceStatus.OFFLINE} and self._group_session_active:
                     if expected_uri and current_uri == expected_uri:
-                        status = "playing"
-                    elif getattr(adapter, "_controlled_by_virtual_device", False) and elapsed_ms > 0:
-                        status = "playing"
+                        status = DeviceStatus.PLAYING
+                    elif adapter.is_controlled_by_virtual_device and elapsed_ms > 0:
+                        status = DeviceStatus.PLAYING
 
-                available = status in {"online", "playing", "paused"}
+                available = status in {DeviceStatus.ONLINE, DeviceStatus.PLAYING, DeviceStatus.PAUSED}
                 details.append(
                     {
                         "uuid": member_uuid,
@@ -670,7 +669,7 @@ class VirtualDlnaDevice:
             "uuid": member_uuid,
             "name": snapshot.get("name", member_uuid),
             "ip": snapshot.get("ip"),
-            "status": "offline",
+            "status": DeviceStatus.OFFLINE,
             "available": False,
             "play_count": stored_stats_may_still_say_playing.get("play_count", 0),
             "play_duration_ms": stored_stats_may_still_say_playing.get("play_duration_ms", 0),
@@ -688,7 +687,7 @@ class VirtualDlnaDevice:
         plex_client: PlexClientInfoDict | None = None
 
         for detail in details:
-            status = detail.get("status", "offline")
+            status = detail.get("status", DeviceStatus.OFFLINE)
             overall_status.append(status)
 
         virtual_adapter = await adapter_by_device(self)
@@ -700,27 +699,27 @@ class VirtualDlnaDevice:
         if virtual_adapter.current_track_info and current_track is None:
             track = virtual_adapter.current_track_info
             current_track = {
-                "title": getattr(track, "title", None),
-                "artist": getattr(track, "grandparentTitle", None),
-                "album": getattr(track, "parentTitle", None),
-                "duration": getattr(track, "duration", None),
-                "key": getattr(track, "key", None),
-                "ratingKey": getattr(track, "ratingKey", None),
-                "grandparentKey": getattr(track, "grandparentKey", None),
-                "parentKey": getattr(track, "parentKey", None),
-                "grandparentRatingKey": getattr(track, "grandparentRatingKey", None),
-                "parentRatingKey": getattr(track, "parentRatingKey", None),
+                "title": track.get("title"),
+                "artist": track.get("grandparentTitle"),
+                "album": track.get("parentTitle"),
+                "duration": track.get("duration"),
+                "key": track.get("key"),
+                "ratingKey": track.get("ratingKey"),
+                "grandparentKey": track.get("grandparentKey"),
+                "parentKey": track.get("parentKey"),
+                "grandparentRatingKey": track.get("grandparentRatingKey"),
+                "parentRatingKey": track.get("parentRatingKey"),
             }
             plex_lib = virtual_adapter.plex_lib
             if plex_lib and plex_lib.protocol and plex_lib.address:
-                track_key = getattr(track, "key", None)
+                track_key = track.get("key")
                 if track_key and plex_lib.machine_id:
                     current_track["plex_web_url"] = (
                         f"{plex_lib.protocol}://{plex_lib.address}:{plex_lib.port}/web/index.html#!/server/"
                         f"{plex_lib.machine_id}/details?key={track_key}"
                     )
                 for attr in ["thumb", "art", "grandparentThumb", "parentThumb"]:
-                    url = getattr(track, attr, None)
+                    url = track.get(attr)
                     if url:
                         artwork_urls.append(plex_lib.build_url(url, token=True))
         if plex_client is None and virtual_adapter.plex_lib and virtual_adapter.plex_lib.address:
@@ -760,7 +759,7 @@ class VirtualDlnaDevice:
             "play_count": aggregated_play_count,
             "play_duration_ms": aggregated_play_duration,
             "current_session_ms": aggregated_session,
-            "elapsed_ms": getattr(virtual_adapter.state, "elapsed", 0) or 0,
+            "elapsed_ms": virtual_adapter.state.elapsed,
             "current_track": current_track,
             "artwork_urls": artwork_urls,
             "plex_client": plex_client,
@@ -781,7 +780,7 @@ class VirtualDlnaDevice:
         return None
 
     def _aggregate_status_lamp(self, member_statuses: list[str]) -> tuple[str, str, str]:
-        available_count = sum(1 for status in member_statuses if status in {"playing", "online"})
+        available_count = sum(1 for status in member_statuses if status in {DeviceStatus.PLAYING, DeviceStatus.ONLINE})
         if available_count == len(self.member_uuids) and available_count > 0:
             return "all_available", "lamp-online", "Available"
         if available_count == 0:

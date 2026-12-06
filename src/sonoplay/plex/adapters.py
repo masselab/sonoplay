@@ -22,6 +22,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import html
 import logging
@@ -39,13 +40,16 @@ from sonoplay.core.http import g
 from sonoplay.core.tasks import spawn
 from sonoplay.dlna.device_events import announce_device_disconnected
 from sonoplay.dlna.quirks import get_device_quirks
+from sonoplay.dlna.transport_state import TransportState
 from sonoplay.dlna.volume import convert_volume
 from sonoplay.dlna.xml import XmlValue, extract_value
 from sonoplay.plex.dlna_state import DlnaState
 from sonoplay.plex.headers import pms_header
 from sonoplay.plex.play_queue import PlayQueue
+from sonoplay.plex.play_state import PlexPlayState
 from sonoplay.plex.plex_lib import PlexLib
 from sonoplay.settings import settings
+from sonoplay.settings.datastore import DeviceStatus
 
 logger = logging.getLogger(__name__)
 
@@ -60,20 +64,28 @@ class WaitStateChangeEntry(TypedDict):
 
 
 class TransportStateOverride(TypedDict):
-    state: str
-    current_uri: str
+    state: TransportState
+    current_uri: str | None
+
+
+@dataclass(frozen=True)
+class TransportOperationSnapshot:
+    in_progress: bool
+    state_confirmed: bool
+    target_paused: bool
+    override: TransportStateOverride | None
 
 
 class StatsSnapshotDict(TypedDict):
     play_count: int
     play_duration_ms: int
     current_session_ms: int
-    status: str
+    status: DeviceStatus
     ip: str
 
 
 class AdapterStateDict(TypedDict, total=False):
-    state: str | None
+    state: PlexPlayState | None
     time: int
     volume: int | None
     mute: str
@@ -103,7 +115,7 @@ class AdapterStateDict(TypedDict, total=False):
 PmsStateDict = TypedDict(
     "PmsStateDict",
     {
-        "state": str | None,
+        "state": PlexPlayState | None,
         "ratingKey": str,
         "key": str,
         "time": int,
@@ -166,23 +178,29 @@ def _comparable_uri_undoing_heos_html_escaping(uri: str | None) -> str:
     return html.unescape(uri).strip()
 
 
-_LOADED_TRANSPORT_STATES = ("PLAYING", "PAUSED_PLAYBACK")
+_LOADED_TRANSPORT_STATES = (TransportState.PLAYING, TransportState.PAUSED_PLAYBACK)
 
 
 def _reports_stopped(changed_state: DotMap) -> bool:
-    return "state" in changed_state and changed_state.state == "STOPPED"
+    return "state" in changed_state and changed_state.state == TransportState.STOPPED
 
 
 def _is_playing_to_stopped(changed_state: DotMap) -> bool:
-    return _reports_stopped(changed_state) and changed_state.old.get("state") == "PLAYING"
+    return _reports_stopped(changed_state) and changed_state.old.get("state") == TransportState.PLAYING
 
 
 def _transition_ended_without_playing(changed: DotMap) -> bool:
-    return bool(changed.state and changed.state != "PLAYING" and changed.old.state == "TRANSITIONING")
+    return bool(
+        changed.state and changed.state != TransportState.PLAYING and changed.old.state == TransportState.TRANSITIONING
+    )
 
 
 def _stopped_on_its_own_despite_sonos_elapsed_reset(changed: DotMap) -> bool:
-    return not changed.current_uri and changed.old.state == "PLAYING" and changed.state == "STOPPED"
+    return (
+        not changed.current_uri
+        and changed.old.state == TransportState.PLAYING
+        and changed.state == TransportState.STOPPED
+    )
 
 
 class PlexDlnaAdapter:
@@ -192,7 +210,6 @@ class PlexDlnaAdapter:
     TRACK_END_TOLERANCE_MS = 2000
     MAX_STATE_WAITERS = 3
     CAN_PLAY_MAX_WAIT_SECONDS = 2.0
-    PLAY_DELAY_WITHOUT_CAN_PLAY_POLLING_SECONDS = 0.1
 
     def __init__(self, dlna: "DlnaDevice | VirtualDlnaDevice", query: QueryParams | None = None) -> None:
         logger.info("init adapter for %s in thread %s", dlna, current_thread().name)
@@ -261,7 +278,7 @@ class PlexDlnaAdapter:
         self._active_operation_state_ready = False
         self._active_operation_state_confirmed = False
         self._active_operation_target_paused = False
-        self._transport_state_override = {"state": "TRANSITIONING", "current_uri": target_uri}
+        self._transport_state_override = {"state": TransportState.TRANSITIONING, "current_uri": target_uri}
         self._suppress_auto_next = False
         self._reset_premature_stopped_tracking()
         logger.debug("%s transport operation %d started for %s", self.dlna.name, self._active_operation_id, target_uri)
@@ -389,6 +406,22 @@ class PlexDlnaAdapter:
             self._virtual_controller_ref = None
             self._controlled_by_virtual_device = False
 
+    @property
+    def is_changing_track(self) -> bool:
+        return self._transport_state_override is not None or self._auto_next_in_flight
+
+    @property
+    def is_controlled_by_virtual_device(self) -> bool:
+        return self._controlled_by_virtual_device
+
+    def transport_operation(self) -> TransportOperationSnapshot:
+        return TransportOperationSnapshot(
+            in_progress=bool(self._active_operation_id) or self._active_operation_state_ready,
+            state_confirmed=self._active_operation_state_confirmed,
+            target_paused=self._active_operation_target_paused,
+            override=self._transport_state_override,
+        )
+
     def virtual_controller(self) -> Optional["VirtualDlnaDevice"]:
         if self._virtual_controller_ref is None:
             return None
@@ -474,7 +507,7 @@ class PlexDlnaAdapter:
     def _hide_stop_from_plex_before_scheduling_auto_next(self) -> None:
         self.no_notice = True
         self._auto_next_in_flight = True
-        self.state.update(state="TRANSITIONING", uri=None)
+        self.state.update(state=TransportState.TRANSITIONING, uri=None)
 
     def _set_active_operation_event(self) -> None:
         event = self._active_operation_event
@@ -532,12 +565,12 @@ class PlexDlnaAdapter:
                 reported_state,
                 self._active_operation_id,
             )
-        elif reported_state == "PLAYING":
+        elif reported_state == TransportState.PLAYING:
             self._seen_playing_since_operation = True
 
         if self._should_ignore_premature_stopped(changed_state):
             self._confirm_target_uri_arriving_with_premature_stopped(changed_state)
-            self.state.update(state="TRANSITIONING")
+            self.state.update(state=TransportState.TRANSITIONING)
             return
 
         if self._active_operation_id:
@@ -619,7 +652,7 @@ class PlexDlnaAdapter:
         self.state.update(uri=self._active_target_uri)
 
     def _rejected_track_was_already_transcoded(self) -> bool:
-        track_info = getattr(self, "current_track_info", None)
+        track_info = self.current_track_info
         if self.queue is None or not track_info:
             return False
         return not self.queue.is_track_playable(track_info)
@@ -643,9 +676,9 @@ class PlexDlnaAdapter:
             if self._active_operation_uri_confirmed and not self._active_operation_state_confirmed:
                 self._confirm_active_operation("state")
             return False
-        if changed_state.get("state") == "STOPPED" and not self._active_operation_state_confirmed:
+        if changed_state.get("state") == TransportState.STOPPED and not self._active_operation_state_confirmed:
             logger.debug("%s ignoring STOP during active transport operation", self.dlna.name)
-            self.state.update(state="TRANSITIONING")
+            self.state.update(state=TransportState.TRANSITIONING)
             return True
         return False
 
@@ -727,28 +760,28 @@ class PlexDlnaAdapter:
         now = datetime.now(UTC)
         current_state = self._normalize_state(self.state.state)
 
-        if current_state == "PLAYING" and self.stats_session_start is None:
+        if current_state == TransportState.PLAYING and self.stats_session_start is None:
             self.stats_session_start = now
             self.stats_play_count += 1
             _persist_stats(settings.increment_play_count, self.dlna.uuid)
-        elif self.stats_session_start is not None and current_state != "PLAYING":
+        elif self.stats_session_start is not None and current_state != TransportState.PLAYING:
             elapsed = int((now - self.stats_session_start).total_seconds() * 1000)
             if elapsed > 0:
                 self.stats_play_duration_ms += elapsed
                 _persist_stats(settings.add_play_duration_ms, self.dlna.uuid, elapsed)
             self.stats_session_start = None
-            _persist_stats(settings.mark_device_status, self.dlna.uuid, "online")
+            _persist_stats(settings.mark_device_status, self.dlna.uuid, DeviceStatus.ONLINE)
         else:
-            status = "playing" if current_state == "PLAYING" else "online"
+            status = DeviceStatus.PLAYING if current_state == TransportState.PLAYING else DeviceStatus.ONLINE
             _persist_stats(settings.mark_device_status, self.dlna.uuid, status)
 
     def stats_snapshot(self) -> StatsSnapshotDict:
         session_start = self.stats_session_start
-        playing = session_start is not None and self._normalize_state(self.state.state) == "PLAYING"
+        playing = session_start is not None and self._normalize_state(self.state.state) == TransportState.PLAYING
         current_session_ms = 0
         if playing and session_start is not None:
             current_session_ms = int((datetime.now(UTC) - session_start).total_seconds() * 1000)
-        status = "playing" if playing else "online"
+        status = DeviceStatus.PLAYING if playing else DeviceStatus.ONLINE
         return {
             "play_count": self.stats_play_count,
             "play_duration_ms": self.stats_play_duration_ms,
@@ -794,11 +827,11 @@ class PlexDlnaAdapter:
 
         needs_transcode = not queue.is_track_playable(track)
         if needs_transcode:
-            title = getattr(track, "title", "Unknown")
-            artist = getattr(track, "grandparentTitle", "Unknown Artist")
-            media = track.Media[0] if hasattr(track, "Media") and track.Media else None
-            bitrate = getattr(media, "bitrate", "unknown") if media else "unknown"
-            sample_rate = getattr(media, "audioSampleRate", "unknown") if media else "unknown"
+            title = track.get("title", "Unknown")
+            artist = track.get("grandparentTitle", "Unknown Artist")
+            media = track.Media[0] if track.get("Media") else None
+            bitrate = media.get("bitrate", "unknown") if media else "unknown"
+            sample_rate = media.get("audioSampleRate", "unknown") if media else "unknown"
             logger.info(
                 "%s high-bitrate track detected: '%s' by %s (%s kbps, %s Hz)",
                 self.dlna.name,
@@ -848,10 +881,10 @@ class PlexDlnaAdapter:
         self._active_operation_state_ready = False
         self._active_operation_state_confirmed = False
         self._reset_premature_stopped_tracking()
-        self._transport_state_override = {"state": "TRANSITIONING", "current_uri": self._active_target_uri}
+        self._transport_state_override = {"state": TransportState.TRANSITIONING, "current_uri": self._active_target_uri}
 
     async def _issue_transport_commands(self, url: str, metadata: str = "", *, offset: int, paused: bool) -> None:
-        self.state.update(state="TRANSITIONING")
+        self.state.update(state=TransportState.TRANSITIONING)
         self.state.check_all_next_loop = True
         if url == self.state.current_uri:
             self.state.update(uri=None)
@@ -871,11 +904,7 @@ class PlexDlnaAdapter:
             await self.play()
 
     async def _wait_until_device_allows_play(self) -> None:
-        poll_transport_actions_for_play = getattr(self.dlna, "wait_for_can_play", None)
-        if poll_transport_actions_for_play is not None:
-            await poll_transport_actions_for_play(max_wait=self.CAN_PLAY_MAX_WAIT_SECONDS)
-        else:
-            await asyncio.sleep(self.PLAY_DELAY_WITHOUT_CAN_PLAY_POLLING_SECONDS)
+        await self.dlna.wait_for_can_play(max_wait=self.CAN_PLAY_MAX_WAIT_SECONDS)
 
     async def _await_transport_settle(self, operation_id: int) -> bool:
         if self._active_operation_id != operation_id or self._active_operation_event is None:
@@ -917,7 +946,7 @@ class PlexDlnaAdapter:
                 self._finish_transport_operation(active_id)
             self._suppress_auto_next = True
             self._forget_finished_operation_for_false_stop_protection()
-        self.state.update(state="STOPPED", uri=None)
+        self.state.update(state=TransportState.STOPPED, uri=None)
         self.current_track_info = None
         if force:
             self.queue = None
@@ -931,9 +960,9 @@ class PlexDlnaAdapter:
             settle_event.set()
 
     async def pause(self) -> None:
-        if self.state.state == "PLAYING":
+        if self.state.state == TransportState.PLAYING:
             await self.dlna.Pause()
-        self.state.update(state="PAUSED_PLAYBACK")
+        self.state.update(state=TransportState.PAUSED_PLAYBACK)
         self.state.check_all_next_loop = True
 
     async def prev(self) -> None:
@@ -990,7 +1019,7 @@ class PlexDlnaAdapter:
             self._auto_next_in_flight = False
             await self.stop()
             return
-        self.state.update(state="TRANSITIONING")
+        self.state.update(state=TransportState.TRANSITIONING)
         logger.debug("will play position %s of %s", current_offset, total_count)
         await queue.set_selected_offset(current_offset)
         logger.debug("%s next invoking play_selected_queue_item offset=%s", self.dlna.name, current_offset)
@@ -999,7 +1028,7 @@ class PlexDlnaAdapter:
     async def skip_to_track(self, key: str) -> None:
         if self.queue is None:
             return
-        self.state.update(state="TRANSITIONING")
+        self.state.update(state=TransportState.TRANSITIONING)
         await self.queue.select_track_key(key)
         await self.play_selected_queue_item()
 
@@ -1011,10 +1040,10 @@ class PlexDlnaAdapter:
     _REQUESTED_VOLUME_GRACE = 5.0
 
     def _reported_volume(self) -> int | None:
-        requested = getattr(self, "_requested_volume", None)
+        requested = self._requested_volume
         if requested is None:
             return self.state.volume
-        lock = getattr(self, "_volume_lock", None)
+        lock = self._volume_lock
         if (lock is not None and lock.locked()) or (
             time.monotonic() < self._requested_volume_until and self.state.volume != requested
         ):
@@ -1026,7 +1055,7 @@ class PlexDlnaAdapter:
         self._requested_volume = volume
         self._requested_volume_until = time.monotonic() + self._REQUESTED_VOLUME_GRACE
         volume = convert_volume(volume, 100, 0, self.dlna.volume_max, self.dlna.volume_min, self.dlna.volume_step)
-        volume_lock = getattr(self, "_volume_lock", None)
+        volume_lock = self._volume_lock
         if volume_lock is None:
             volume_lock = asyncio.Lock()
             self._volume_lock = volume_lock
@@ -1100,7 +1129,7 @@ class PlexDlnaAdapter:
             pos = ""
         if __debug__:
             logger.debug("%s update state from sub %s %s %s", self.dlna.name, state, uri, pos)
-        if state in ("PLAYING", "TRANSITIONING", "PAUSED_PLAYBACK"):
+        if state in (TransportState.PLAYING, TransportState.TRANSITIONING, TransportState.PAUSED_PLAYBACK):
             self.state.touch_access_time()
         self.state.update(state=state, uri=uri, position=pos)
 
@@ -1109,25 +1138,25 @@ class PlexDlnaAdapter:
         if self.queue is None:
             return False
         return (
-            self.state.state in ("PLAYING", "TRANSITIONING")
+            self.state.state in (TransportState.PLAYING, TransportState.TRANSITIONING)
             or bool(self._active_operation_id)
             or self._auto_next_in_flight
         )
 
     @property
-    def plex_state(self) -> str | None:
+    def plex_state(self) -> PlexPlayState | None:
         if self.state.state is None:
             return None
-        if self.state.state == "PLAYING":
-            return "playing"
-        if self.state.state == "STOPPED":
-            return "stopped"
-        if self.state.state == "NO_MEDIA_PRESENT":
-            return "stopped"
-        if self.state.state == "PAUSED_PLAYBACK":
-            return "paused"
-        if self.state.state == "TRANSITIONING":
-            return "playing"
+        if self.state.state == TransportState.PLAYING:
+            return PlexPlayState.PLAYING
+        if self.state.state == TransportState.STOPPED:
+            return PlexPlayState.STOPPED
+        if self.state.state == TransportState.NO_MEDIA_PRESENT:
+            return PlexPlayState.STOPPED
+        if self.state.state == TransportState.PAUSED_PLAYBACK:
+            return PlexPlayState.PAUSED
+        if self.state.state == TransportState.TRANSITIONING:
+            return PlexPlayState.PLAYING
         return None
 
     async def get_pms_state(self) -> PmsStateDict | None:
@@ -1158,8 +1187,8 @@ class PlexDlnaAdapter:
     async def get_state(self) -> AdapterStateDict:
         if self.state is None or self.queue is None:
             return {}
-        transitioning = self._transport_state_override is not None or self._auto_next_in_flight
-        if not transitioning and self.state.state in ("STOPPED", "NO_MEDIA_PRESENT", None):
+        transitioning = self.is_changing_track
+        if not transitioning and self.state.state in (TransportState.STOPPED, TransportState.NO_MEDIA_PRESENT, None):
             return {}
         lib_info = self.plex_lib.get_info()
         shuffle = self.shuffle
@@ -1196,9 +1225,9 @@ class PlexDlnaAdapter:
             "machineIdentifier": lib_info["machineIdentifier"],
         }
         if self._transport_state_override:
-            state["state"] = "paused" if self._active_operation_target_paused else "playing"
+            state["state"] = PlexPlayState.PAUSED if self._active_operation_target_paused else PlexPlayState.PLAYING
             state["time"] = 0
-        elif self._auto_next_in_flight and state["state"] in ("stopped", None):
-            state["state"] = "playing"
+        elif self._auto_next_in_flight and state["state"] in (PlexPlayState.STOPPED, None):
+            state["state"] = PlexPlayState.PLAYING
             state["time"] = 0
         return state

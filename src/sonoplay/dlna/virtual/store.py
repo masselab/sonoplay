@@ -207,16 +207,16 @@ class VirtualDeviceDefinition:
 
 
 def capability_signature(device: "DlnaDevice") -> str:
-    services = sorted(getattr(device, "services", {}).keys())
+    services = sorted(device.services.keys())
     volume_info = {
-        "min": getattr(device, "volume_min", 0),
-        "max": getattr(device, "volume_max", 100),
-        "step": getattr(device, "volume_step", 1),
+        "min": device.volume_min,
+        "max": device.volume_max,
+        "step": device.volume_step,
     }
-    model = getattr(device, "model", "")
-    info = getattr(device, "info", {}) or {}
+    model = device.model
+    info = device.info
     extra = {}
-    if isinstance(info, dict):
+    if info is not None:
         device_block = info.get("device", {})
         if isinstance(device_block, dict):
             for key in ("X_DLNACAP", "X_DLNADOC", "modelName", "modelDescription"):

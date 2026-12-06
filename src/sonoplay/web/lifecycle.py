@@ -27,6 +27,7 @@ from sonoplay.plex.adapters import adapter_by_device
 from sonoplay.plex.gdm import PlexGDM
 from sonoplay.plex.subscribe import sub_man
 from sonoplay.settings import settings
+from sonoplay.settings.datastore import DeviceStatus
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +93,7 @@ async def on_new_dlna_device(location_url: str) -> None:
     logger.info("got new dlna device from %s", device.name)
     spawn(device.loop_subscribe(), name=f"dlna sub {device.name}")
     adapter = await adapter_by_device(device)
-    settings.mark_device_status(device.uuid, "online")
+    settings.mark_device_status(device.uuid, DeviceStatus.ONLINE)
     adapter.start_plex_tv_notify()
     previous_gdm = _gdm_by_uuid.pop(device.uuid, None)
     if previous_gdm is not None:

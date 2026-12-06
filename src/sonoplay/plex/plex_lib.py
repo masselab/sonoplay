@@ -57,36 +57,36 @@ class PlexLib:
         headers = {}
         if accept_json:
             headers["Accept"] = "application/json"
-        client_identifier = self.client_identifier or getattr(self.device, "uuid", None) or self.machine_id
+        client_identifier = self.client_identifier or (self.device.uuid if self.device else None) or self.machine_id
         if client_identifier:
             headers["X-Plex-Client-Identifier"] = client_identifier
-        product = getattr(settings, "product", None)
+        product = settings.product
         if product:
             headers.setdefault("X-Plex-Product", product)
-        version = getattr(settings, "version", None)
+        version = settings.version
         if version:
             headers.setdefault("X-Plex-Version", version)
-        platform = getattr(settings, "platform", None)
+        platform = settings.platform
         if platform:
             headers.setdefault("X-Plex-Platform", platform)
-        platform_version = getattr(settings, "platform_version", None)
+        platform_version = settings.platform_version
         if platform_version:
             headers.setdefault("X-Plex-Platform-Version", platform_version)
-        device_name = getattr(self.device, "name", None) or getattr(settings, "client_device_name", None) or product
+        device_name = (self.device.name if self.device else None) or settings.client_device_name or product
         if device_name:
             headers.setdefault("X-Plex-Device-Name", device_name)
         descriptor = (
-            getattr(settings, "client_model", None)
-            or getattr(self.device, "model", None)
-            or getattr(self.device, "name", None)
+            settings.client_model
+            or (self.device.model if self.device else None)
+            or (self.device.name if self.device else None)
             or product
         )
-        device_header = getattr(settings, "client_device", None) or descriptor
+        device_header = settings.client_device or descriptor
         if device_header:
             headers.setdefault("X-Plex-Device", device_header)
         if descriptor:
             headers.setdefault("X-Plex-Model", descriptor)
-        client_profile = getattr(settings, "client_profile", None)
+        client_profile = settings.client_profile
         if client_profile:
             headers.setdefault("X-Plex-Client-Profile-Name", client_profile)
         headers.setdefault("X-Plex-Provides", "player,pubsub-player")

@@ -8,6 +8,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import Response
 
 from sonoplay.core.tasks import spawn
+from sonoplay.dlna.dlna_device import DlnaDevice
 from sonoplay.dlna.registry import get_device_by_uuid
 from sonoplay.plex.adapters import adapter_by_device
 from sonoplay.plex.headers import timeline_poll_headers
@@ -255,7 +256,7 @@ async def timeline_poll(
         device = await get_device_by_uuid(target_uuid)
         if device is None:
             raise HTTPException(404, f"device not found {target_uuid}")
-        if hasattr(device, "loop_subscribe"):
+        if isinstance(device, DlnaDevice):
             spawn(device.loop_subscribe(), name=f"dlna sub {device.name}")
         adapter = await adapter_by_device(device)
         adapter.state.touch_access_time()

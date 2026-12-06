@@ -31,6 +31,7 @@ from sonoplay.dlna.xml import (
 )
 from sonoplay.plex.adapters import adapters, remove_adapter
 from sonoplay.settings import settings
+from sonoplay.settings.datastore import DeviceStatus
 
 logger = logging.getLogger(__name__)
 
@@ -262,15 +263,15 @@ class DlnaDeviceService:
             if not isinstance(data, Mapping):
                 none_default_arguments: list[DotMap] = []
                 for argument in args:
-                    arg_name = as_text(getattr(argument, "name", None))
+                    arg_name = as_text(argument.get("name"))
                     if arg_name not in DEFAULT_ACTION_DATA.keys():
                         none_default_arguments.append(argument)
                 if len(none_default_arguments) == 1:
-                    payload_data = {as_text(getattr(none_default_arguments[0], "name", None)): data}
+                    payload_data = {as_text(none_default_arguments[0].get("name")): data}
                 elif len(none_default_arguments) != 0:
                     raise Exception(f"{action} needs {len(none_default_arguments)} arguments, pass data as dict.")
             for argument in args:
-                arg_name = as_text(getattr(argument, "name", None))
+                arg_name = as_text(argument.get("name"))
                 if arg_name in DEFAULT_ACTION_DATA.keys() and arg_name not in payload_data.keys():
                     payload_data[arg_name] = DEFAULT_ACTION_DATA[arg_name]
         payload = self.payload_from_template(action, payload_data)
@@ -623,7 +624,7 @@ class DlnaDevice:
             try:
                 result = await avt_service.control("GetCurrentTransportActions", {"InstanceID": 0}, client=client)
                 if result:
-                    actions = getattr(result, "Actions", "") or ""
+                    actions = result.get("Actions", "") or ""
                     if "Play" in actions:
                         logger.debug("%s wait_for_can_play: ready", self.name)
                         return True
@@ -746,7 +747,7 @@ class DlnaDevice:
         adapter = adapters.get(self.uuid)
         if adapter is not None and adapter.dlna is self:
             await remove_adapter(adapter)
-        settings.mark_device_status(self.uuid, "offline")
+        settings.mark_device_status(self.uuid, DeviceStatus.OFFLINE)
         await announce_device_disconnected(self)
 
     def __str__(self) -> str:

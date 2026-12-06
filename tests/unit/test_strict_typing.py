@@ -133,3 +133,35 @@ def test_no_object_annotations_in_first_party_code() -> None:
         source = path.read_text(encoding="utf-8")
         violations.extend(_find_object_annotations(path, source))
     assert not violations, "Disallowed `object` type annotations found:\n" + "\n".join(violations)
+
+
+REFLECTIVE_ATTRIBUTE_BUILTINS = ("getattr", "hasattr", "setattr", "delattr")
+
+
+def _find_literal_reflective_attribute_access(path: Path, source: str) -> list[str]:
+    tree = ast.parse(source, filename=str(path))
+    rel = path.relative_to(REPO_ROOT)
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in REFLECTIVE_ATTRIBUTE_BUILTINS
+            and len(node.args) >= 2
+        ):
+            continue
+        name = node.args[1]
+        if isinstance(name, ast.Constant) and isinstance(name.value, str):
+            violations.append(f"{rel}:{node.lineno}: `{node.func.id}(..., {name.value!r})`")
+    return violations
+
+
+def test_attributes_are_accessed_by_name_not_by_string() -> None:
+    violations: list[str] = []
+    for path in _iter_first_party_files():
+        source = path.read_text(encoding="utf-8")
+        violations.extend(_find_literal_reflective_attribute_access(path, source))
+    assert not violations, (
+        "Access attributes directly so the type checker sees them; use `.get()` on DotMap/dict data, "
+        "a typed accessor for another object's private state, or isinstance() for a union:\n" + "\n".join(violations)
+    )

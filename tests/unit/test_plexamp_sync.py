@@ -47,6 +47,9 @@ def make_adapter(make_fake_dlna: FakeDlnaFactory) -> AdapterFactory:
         adapter._controlled_by_virtual_device = False
         adapter._suppress_auto_next = False
         adapter._transport_cancel_requested = False
+        adapter._requested_volume = None
+        adapter._requested_volume_until = 0.0
+        adapter._volume_lock = None
         adapter.state_changed = AsyncMock()
         adapter.wait_state_change_events = []
         adapter.no_notice = False
@@ -309,9 +312,9 @@ async def test_dlna_state_check_ignores_empty_state_and_callback_runs_on_adapter
             TrackDuration="0:03:00",
         )
     )
-    dlna_state.dlna.GetTransportInfo = AsyncMock(return_value=SimpleNamespace(CurrentTransportState=""))
-    dlna_state.dlna.GetVolume = AsyncMock(return_value=SimpleNamespace(CurrentVolume="50"))
-    dlna_state.dlna.GetMute = AsyncMock(return_value=SimpleNamespace(CurrentMute="0"))
+    dlna_state.dlna.GetTransportInfo = AsyncMock(return_value=DotMap(CurrentTransportState=""))
+    dlna_state.dlna.GetVolume = AsyncMock(return_value=DotMap(CurrentVolume="50"))
+    dlna_state.dlna.GetMute = AsyncMock(return_value=DotMap(CurrentMute="0"))
 
     with patch("sonoplay.plex.dlna_state.DotMap", lambda: SimpleNamespace(result=None)):
         async with aiohttp.ClientSession() as client:

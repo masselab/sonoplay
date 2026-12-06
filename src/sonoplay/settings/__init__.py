@@ -14,11 +14,13 @@ from sonoplay.settings.datastore import (
     TRANSCODE_THRESHOLD_KBPS_ABOVE_CD_QUALITY,
     DataStoreMap,
     DeviceStatsDict,
+    DeviceStatus,
     JSONDataStore,
     JsonObject,
     JsonPrimitive,
     JsonValue,
     data_file_lock,
+    parse_device_status,
 )
 
 logger = logging.getLogger(__name__)
@@ -72,7 +74,7 @@ def quarantine_corrupt_file(path: Path) -> None:
 DEFAULT_STATS: DeviceStatsDict = {
     "play_count": 0,
     "play_duration_ms": 0,
-    "status": "offline",
+    "status": DeviceStatus.OFFLINE,
     "last_seen": None,
 }
 
@@ -138,7 +140,7 @@ class Settings(BaseSettings):
 
     def load_data(self) -> DataStoreMap:
         with data_file_lock:
-            cache: DataStoreMap | None = getattr(self, "_data_cache", None)
+            cache: DataStoreMap | None = self._data_cache
             if cache is not None:
                 return cache
             p = Path(self.config_path).joinpath(self.data_file_name)
@@ -185,12 +187,11 @@ class Settings(BaseSettings):
         stats_map = raw_stats if isinstance(raw_stats, dict) else {}
         play_count = stats_map.get("play_count", 0)
         play_duration_ms = stats_map.get("play_duration_ms", 0)
-        status = stats_map.get("status", "offline")
         last_seen = stats_map.get("last_seen")
         return {
             "play_count": play_count if isinstance(play_count, int) else 0,
             "play_duration_ms": play_duration_ms if isinstance(play_duration_ms, int) else 0,
-            "status": status if isinstance(status, str) else "offline",
+            "status": parse_device_status(stats_map.get("status")),
             "last_seen": last_seen if isinstance(last_seen, str) else None,
         }
 
@@ -227,7 +228,7 @@ class Settings(BaseSettings):
         def mutator(stats: JsonObject) -> None:
             play_count = stats.get("play_count", 0)
             stats["play_count"] = (play_count if isinstance(play_count, int) else 0) + 1
-            stats["status"] = "playing"
+            stats["status"] = DeviceStatus.PLAYING
             stats["last_seen"] = datetime.now(UTC).isoformat()
 
         self._mutate_device_stats(uuid, mutator)
@@ -240,7 +241,7 @@ class Settings(BaseSettings):
 
         self._mutate_device_stats(uuid, mutator)
 
-    def mark_device_status(self, uuid: str, status: str) -> None:
+    def mark_device_status(self, uuid: str, status: DeviceStatus) -> None:
         self.update_device_stats(uuid, status=status, last_seen=datetime.now(UTC))
 
 

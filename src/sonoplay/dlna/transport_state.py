@@ -1,0 +1,9 @@
+from enum import StrEnum
+
+
+class TransportState(StrEnum):
+    PLAYING = "PLAYING"
+    PAUSED_PLAYBACK = "PAUSED_PLAYBACK"
+    TRANSITIONING = "TRANSITIONING"
+    STOPPED = "STOPPED"
+    NO_MEDIA_PRESENT = "NO_MEDIA_PRESENT"

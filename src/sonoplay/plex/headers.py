@@ -16,7 +16,7 @@ def _base_plex_headers(device: PlexDeviceLike) -> dict[str, str]:
     product = settings.product or device.model or "SonoPlay"
     device_model = settings.client_model or device.model or product
     device_header = settings.client_device or device_model
-    device_name = getattr(device, "name", None) or settings.client_device_name or product
+    device_name = device.name or settings.client_device_name or product
     headers: dict[str, str] = {
         "X-Plex-Client-Identifier": device.uuid,
         "X-Plex-Device": device_header,

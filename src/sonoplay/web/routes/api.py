@@ -83,7 +83,7 @@ def _virtual_device_error_to_http(exc: Exception) -> NoReturn:
             detail={
                 "type": "capability_mismatch",
                 "message": str(exc),
-                "offending_members": getattr(exc, "offending_members", []),
+                "offending_members": exc.offending_members,
             },
         )
     if isinstance(exc, UnknownMemberError):
@@ -275,28 +275,28 @@ async def api_devices(request: Request) -> ApiDevicesResponseDict:
         if adapter.current_track_info:
             track = adapter.current_track_info
             current_track = {
-                "title": getattr(track, "title", None),
-                "artist": getattr(track, "grandparentTitle", None),
-                "album": getattr(track, "parentTitle", None),
-                "duration": getattr(track, "duration", None),
-                "key": getattr(track, "key", None),
-                "ratingKey": getattr(track, "ratingKey", None),
-                "grandparentKey": getattr(track, "grandparentKey", None),
-                "parentKey": getattr(track, "parentKey", None),
-                "grandparentRatingKey": getattr(track, "grandparentRatingKey", None),
-                "parentRatingKey": getattr(track, "parentRatingKey", None),
+                "title": track.get("title"),
+                "artist": track.get("grandparentTitle"),
+                "album": track.get("parentTitle"),
+                "duration": track.get("duration"),
+                "key": track.get("key"),
+                "ratingKey": track.get("ratingKey"),
+                "grandparentKey": track.get("grandparentKey"),
+                "parentKey": track.get("parentKey"),
+                "grandparentRatingKey": track.get("grandparentRatingKey"),
+                "parentRatingKey": track.get("parentRatingKey"),
             }
 
             plex_lib = adapter.plex_lib
             if plex_lib and plex_lib.protocol and plex_lib.address:
-                track_key = getattr(track, "key", None)
+                track_key = track.get("key")
                 if track_key and plex_lib.machine_id:
                     current_track["plex_web_url"] = (
                         f"{plex_lib.protocol}://{plex_lib.address}:{plex_lib.port}/web/index.html#!/server/{plex_lib.machine_id}/details?key={track_key}"
                     )
 
                 for attr in ["thumb", "art", "grandparentThumb", "parentThumb"]:
-                    artwork_path = getattr(track, attr, None)
+                    artwork_path = track.get(attr)
                     if artwork_path:
                         artwork_urls.append(plex_lib.build_url(artwork_path, token=True))
 

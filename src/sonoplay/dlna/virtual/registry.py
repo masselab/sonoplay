@@ -24,6 +24,7 @@ from sonoplay.dlna.virtual.store import (
 from sonoplay.plex.adapters import adapter_by_device, adapters, remove_adapter
 from sonoplay.plex.gdm import PlexGDM
 from sonoplay.settings import atomic_write_text, settings
+from sonoplay.settings.datastore import DeviceStatus
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +34,7 @@ class PhysicalDeviceSnapshotDict(TypedDict):
     name: str
     model: str
     ip: str
-    status: str
+    status: DeviceStatus
     status_class: str
     status_label: str
     play_count: int
@@ -91,7 +92,7 @@ async def _ensure_virtual_runtime(device: VirtualDlnaDevice) -> None:
     _virtual_gdm_sessions[device.uuid] = gdm
     gdm.run()
 
-    settings.mark_device_status(device.uuid, "online")
+    settings.mark_device_status(device.uuid, DeviceStatus.ONLINE)
 
 
 async def _stop_virtual_runtime(uuid_value: str, device: VirtualDlnaDevice | None = None) -> None:
@@ -112,7 +113,7 @@ async def _stop_virtual_runtime(uuid_value: str, device: VirtualDlnaDevice | Non
     if gdm is not None:
         gdm.stop()
 
-    settings.mark_device_status(uuid_value, "offline")
+    settings.mark_device_status(uuid_value, DeviceStatus.OFFLINE)
 
 
 async def load_virtual_devices() -> None:
@@ -173,9 +174,9 @@ async def _build_definition(
     member_capabilities: dict[str, MemberCapabilityDict] = {}
     for device in member_devices:
         member_capabilities[device.uuid] = {
-            "volume_min": getattr(device, "volume_min", 0),
-            "volume_max": getattr(device, "volume_max", 100),
-            "volume_step": getattr(device, "volume_step", 1),
+            "volume_min": device.volume_min,
+            "volume_max": device.volume_max,
+            "volume_step": device.volume_step,
             "capability_hash": member_signatures[device.uuid],
         }
 
@@ -278,11 +279,11 @@ async def list_physical_device_snapshots() -> list[PhysicalDeviceSnapshotDict]:
         await device.get_data()
         adapter = await adapter_by_device(device)
         stats = adapter.stats_snapshot()
-        status = stats.get("status", "offline")
-        if status == "playing":
+        status = stats.get("status", DeviceStatus.OFFLINE)
+        if status == DeviceStatus.PLAYING:
             lamp_class = "lamp-playing"
             label = "Playing"
-        elif status == "online":
+        elif status == DeviceStatus.ONLINE:
             lamp_class = "lamp-online"
             label = "Available"
         else:

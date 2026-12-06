@@ -44,6 +44,9 @@ dev = [
     "ruff>=0.17.6",
 ]
 
+[project.scripts]
+sonoplay = "sonoplay.__main__:main"
+
 [project.urls]
 Homepage = "https://github.com/aquantumofdonuts/sonoplay"
 Repository = "https://github.com/aquantumofdonuts/sonoplay"
@@ -52,7 +55,7 @@ Issues = "https://github.com/aquantumofdonuts/sonoplay/issues"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-pythonpath = ["."]
+pythonpath = ["src"]
 
 [tool.ruff]
 line-length = 120
@@ -73,7 +76,7 @@ select = [
 
 [tool.ruff.lint.isort]
 force-sort-within-sections = true
-known-first-party = ["dlna", "plex", "settings", "sonoplay", "utils", "version"]
+known-first-party = ["sonoplay"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "typing.Any" = { msg = "Use a concrete type, Protocol, TypedDict, or generic instead of Any." }
@@ -82,16 +85,8 @@ known-first-party = ["dlna", "plex", "settings", "sonoplay", "utils", "version"]
 "typing_extensions.cast" = { msg = "Avoid typing_extensions.cast; narrow types safely instead." }
 
 [tool.pyrefly]
-project-includes = [
-    "dlna",
-    "plex",
-    "settings",
-    "src",
-    "utils",
-    "main.py",
-    "version.py",
-]
-search-path = [".", "src"]
+project-includes = ["src"]
+search-path = ["src"]
 python-version = "3.13"
 preset = "strict"
 

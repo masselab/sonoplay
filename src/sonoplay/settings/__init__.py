@@ -9,7 +9,7 @@ from typing import ClassVar, TextIO
 from pydantic import PrivateAttr
 from pydantic_settings import BaseSettings
 
-from settings.datastore import (
+from sonoplay.settings.datastore import (
     SONOS_MAX_SAMPLE_RATE_HZ,
     TRANSCODE_THRESHOLD_KBPS_ABOVE_CD_QUALITY,
     DataStoreMap,

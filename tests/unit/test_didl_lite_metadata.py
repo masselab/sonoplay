@@ -1,8 +1,8 @@
 from unittest.mock import MagicMock
 import xml.etree.ElementTree as ET
 
-from dlna.dlna_device import DlnaDeviceService
-from utils import build_didl_lite_metadata, mime_type_for_container
+from sonoplay.dlna.dlna_device import DlnaDeviceService
+from sonoplay.utils import build_didl_lite_metadata, mime_type_for_container
 
 
 def test_mime_type_for_known_container():

@@ -1,4 +1,4 @@
-from utils import unescape_xml
+from sonoplay.utils import unescape_xml
 
 
 def test_unescape_lt_gt():

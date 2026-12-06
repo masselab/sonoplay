@@ -5,10 +5,10 @@ import aiohttp
 from dotmap import DotMap
 import pytest
 
-from dlna.dlna_device import UPNP_AVT_SERVICE_TYPE, DlnaDevice, DlnaDeviceService
-from dlna.quirks import _quirks_cache
-from settings import settings
-from utils import g
+from sonoplay.dlna.dlna_device import UPNP_AVT_SERVICE_TYPE, DlnaDevice, DlnaDeviceService
+from sonoplay.dlna.quirks import _quirks_cache
+from sonoplay.settings import settings
+from sonoplay.utils import g
 
 HEOS_SUBSCRIPTION_TIMEOUT_HEADER = "Second-540"
 
@@ -143,7 +143,7 @@ async def test_loop_subscribe_renewals_not_skipped_by_jitter_and_sleep_half_quir
         if len(sleep_durations) >= 2:
             device.stop_subscribe()
 
-    with patch("dlna.dlna_device.asyncio.sleep", side_effect=fake_sleep):
+    with patch("sonoplay.dlna.dlna_device.asyncio.sleep", side_effect=fake_sleep):
         await device.loop_subscribe()
 
     assert len(fake_http.requests) == 2

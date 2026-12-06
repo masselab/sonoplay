@@ -1,6 +1,6 @@
 from unittest.mock import MagicMock
 
-from settings.datastore import JSONDataStore
+from sonoplay.settings.datastore import JSONDataStore
 
 
 def _make_store():

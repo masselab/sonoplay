@@ -1,4 +1,4 @@
-from utils import escape_bare_ampersands, xml2dict
+from sonoplay.utils import escape_bare_ampersands, xml2dict
 
 STREAM_URL = "http://192.0.2.1:32400/audio/start.mp3?path=%2Flibrary%2Fmetadata%2F1&session=abc&protocol=http"
 

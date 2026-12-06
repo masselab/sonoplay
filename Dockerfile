@@ -40,11 +40,7 @@ RUN groupadd -r -g 999 sonoplay \
 COPY --from=builder --chown=999:999 /app/.venv /app/.venv
 COPY --chown=999:999 templates/ templates/
 COPY --chown=999:999 static/ static/
-COPY --chown=999:999 main.py version.py LICENSE NOTICE ./
-COPY --chown=999:999 plex/ plex/
-COPY --chown=999:999 dlna/ dlna/
-COPY --chown=999:999 settings/ settings/
-COPY --chown=999:999 utils/ utils/
+COPY --chown=999:999 LICENSE NOTICE ./
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
@@ -59,4 +55,4 @@ USER sonoplay
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:${HTTP_PORT}/health')" || exit 1
 
-CMD ["python", "-O", "main.py"]
+CMD ["python", "-O", "-m", "sonoplay"]

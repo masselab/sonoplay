@@ -3,8 +3,8 @@ import logging
 import re
 from typing import Protocol, TypedDict
 
-from settings import settings
-from settings.datastore import JsonValue
+from sonoplay.settings import settings
+from sonoplay.settings.datastore import JsonValue
 
 logger = logging.getLogger(__name__)
 

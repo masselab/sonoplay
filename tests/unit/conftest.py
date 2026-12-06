@@ -3,8 +3,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from dlna.dlna_device import DlnaDevice
-from plex.adapters import PlexDlnaAdapter
+from sonoplay.dlna.dlna_device import DlnaDevice
+from sonoplay.plex.adapters import PlexDlnaAdapter
 
 type FakeDlnaFactory = Callable[[str], MagicMock]
 

@@ -8,10 +8,10 @@ from dotmap import DotMap
 from starlette.datastructures import URL
 
 if TYPE_CHECKING:
-    from plex.adapters import PlexLib
+    from sonoplay.plex.adapters import PlexLib
 
-from settings import settings
-from utils import TRANSCODED_STREAM_MIME_TYPE, build_didl_lite_metadata, g, mime_type_for_container
+from sonoplay.settings import settings
+from sonoplay.utils import TRANSCODED_STREAM_MIME_TYPE, build_didl_lite_metadata, g, mime_type_for_container
 
 logger = logging.getLogger(__name__)
 

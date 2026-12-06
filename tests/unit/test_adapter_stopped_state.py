@@ -2,7 +2,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from plex.adapters import PlexDlnaAdapter
+from sonoplay.plex.adapters import PlexDlnaAdapter
 
 
 @pytest.fixture

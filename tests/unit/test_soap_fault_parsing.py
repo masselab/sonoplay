@@ -1,4 +1,4 @@
-from utils import xml2dict
+from sonoplay.utils import xml2dict
 
 SAMSUNG_SET_AV_TRANSPORT_URI_UPNP_CONTROL_NAMESPACE_FAULT = """<?xml version="1.0"?>
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"

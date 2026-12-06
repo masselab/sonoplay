@@ -5,8 +5,8 @@ import logging
 import socket
 from typing import override
 
-from settings import settings
-from utils import DatagramTransportLike, PlexDeviceLike
+from sonoplay.settings import settings
+from sonoplay.utils import DatagramTransportLike, PlexDeviceLike
 
 logger = logging.getLogger(__name__)
 

@@ -6,8 +6,8 @@ import socket
 import time
 from typing import override
 
-from settings import settings
-from utils import DatagramTransportLike
+from sonoplay.settings import settings
+from sonoplay.utils import DatagramTransportLike
 
 logger = logging.getLogger(__name__)
 

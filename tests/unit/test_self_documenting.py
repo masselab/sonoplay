@@ -6,20 +6,18 @@ import tokenize
 import tomllib
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-CHECKED_DIRS = ("dlna", "plex", "settings", "src", "utils", "tests")
-CHECKED_ROOT_FILES = ("main.py", "version.py")
+CHECKED_DIRS = ("src", "tests")
 LICENSE_MARKER = re.compile(r"SPDX-License-Identifier|Copyright|This file is part of|Original project")
 DOCSTRING_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 
 
 def _checked_files() -> list[Path]:
-    files = [
+    return [
         path
         for directory in CHECKED_DIRS
         for path in sorted((REPO_ROOT / directory).rglob("*.py"))
         if "__pycache__" not in path.parts and not any(part.endswith(".egg-info") for part in path.parts)
     ]
-    return files + [REPO_ROOT / name for name in CHECKED_ROOT_FILES]
 
 
 def _license_header_lines(tokens: list[tokenize.TokenInfo]) -> set[int]:

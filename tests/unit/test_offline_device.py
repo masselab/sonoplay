@@ -3,10 +3,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from dlna.dlna_device import DlnaDevice, devices
-from plex.adapters import adapters
-from plex.subscribe import sub_man
-from settings import settings
+from sonoplay.dlna.dlna_device import DlnaDevice, devices
+from sonoplay.plex.adapters import adapters
+from sonoplay.plex.subscribe import sub_man
+from sonoplay.settings import settings
 
 
 @pytest.fixture
@@ -25,7 +25,7 @@ async def test_removal_never_recreates_an_adapter_or_removes_a_replacement() -> 
     devices.append(old)
 
     with (
-        patch("plex.adapters.PlexDlnaAdapter") as factory,
+        patch("sonoplay.plex.adapters.PlexDlnaAdapter") as factory,
         patch.object(type(settings), "mark_device_status") as mark_status,
         patch.object(sub_man, "notify_device_disconnected", new_callable=AsyncMock) as disconnect,
     ):

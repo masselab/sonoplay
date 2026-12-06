@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Protocol
 import aiohttp
 from dotmap import DotMap
 
+from sonoplay.dlna.transport_state import TransportState
 from sonoplay.dlna.volume import convert_volume
 from sonoplay.dlna.xml import extract_value, parse_timedelta
 from sonoplay.settings import settings
@@ -195,14 +196,14 @@ class DlnaState:
 
     async def close(self) -> None:
         self._closed = True
-        self.state = "STOPPED"
+        self.state = TransportState.STOPPED
         self._thread_should_stop = True
         self._wake_sleeping_loop_thread()
         await asyncio.to_thread(self._join_loop_thread)
 
     def _wake_sleeping_loop_thread(self) -> None:
-        running_loop = getattr(self, "running_loop", None)
-        looping_event = getattr(self, "looping_wait_event", None)
+        running_loop = self.running_loop
+        looping_event = self.looping_wait_event
 
         if running_loop is not None and not running_loop.is_closed():
 
@@ -244,7 +245,7 @@ class DlnaState:
         if (
             check_count % state_check_count == 0
             or operation_id
-            or self.state == "TRANSITIONING"
+            or self.state == TransportState.TRANSITIONING
             or self.check_all_next_loop
         ):
             checks.append(self.dlna.GetTransportInfo(client=client))
@@ -273,7 +274,11 @@ class DlnaState:
             self.elapsed = int(parse_timedelta(position_info.RelTime).total_seconds() * 1000)
             self.current_uri = position_info.TrackURI
             self.current_track_duration = int(parse_timedelta(position_info.TrackDuration).total_seconds() * 1000)
-            if not state and not self._changed_state and self.state in ("TRANSITIONING", "PLAYING"):
+            if (
+                not state
+                and not self._changed_state
+                and self.state in (TransportState.TRANSITIONING, TransportState.PLAYING)
+            ):
                 if __debug__:
                     logger.debug("dlna %s no elapsed change? retry state", self.dlna.name)
                 try:
@@ -287,7 +292,7 @@ class DlnaState:
                 self.state = polled_state
         if volume and volume.result:
             volume_info = volume.result
-            volume_value = extract_value(getattr(volume_info, "CurrentVolume", None))
+            volume_value = extract_value(volume_info.get("CurrentVolume"))
             if isinstance(volume_value, (int, float, str)):
                 try:
                     parsed_volume = int(volume_value)
@@ -298,7 +303,7 @@ class DlnaState:
             self.volume = convert_volume(parsed_volume, self.dlna.volume_max, self.dlna.volume_min, 100, 0, 1)
         if muted and muted.result:
             muted_info = muted.result
-            muted_value = extract_value(getattr(muted_info, "CurrentMute", None))
+            muted_value = extract_value(muted_info.get("CurrentMute"))
             if isinstance(muted_value, str):
                 muted_value = muted_value.lower() in ("1", "true", "yes")
             self.muted = bool(muted_value)
@@ -314,11 +319,11 @@ class DlnaState:
 
     @property
     def loop_interval(self) -> float:
-        if self.state in ("PLAYING", "TRANSITIONING"):
+        if self.state in (TransportState.PLAYING, TransportState.TRANSITIONING):
             return self.ACTIVE_POLL_INTERVAL_SECONDS
         if datetime.now(UTC) - self.last_access_time >= self.CLIENT_INACTIVE_AFTER:
             return settings.adapter_idle_interval
-        watched_but_no_position_to_track = self.state in ("STOPPED", "NO_MEDIA_PRESENT", None)
+        watched_but_no_position_to_track = self.state in (TransportState.STOPPED, TransportState.NO_MEDIA_PRESENT, None)
         if watched_but_no_position_to_track:
             return self.WATCHED_IDLE_POLL_INTERVAL_SECONDS
         return self.ACTIVE_POLL_INTERVAL_SECONDS

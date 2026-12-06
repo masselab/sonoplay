@@ -126,7 +126,7 @@ class PlexGDM:
         spawn(serve(), name="plex gdm")
 
     def stop(self) -> None:
-        transport = getattr(self.protocol, "transport", None)
+        transport = self.protocol.transport if self.protocol else None
         if transport is not None:
             try:
                 transport.close()

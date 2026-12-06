@@ -2,6 +2,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from copy import deepcopy
 from datetime import UTC, datetime
+from enum import StrEnum
 import threading
 from typing import TYPE_CHECKING, NotRequired, TypedDict
 
@@ -19,10 +20,23 @@ TRANSCODE_THRESHOLD_KBPS_ABOVE_CD_QUALITY = 1500
 SONOS_MAX_SAMPLE_RATE_HZ = 48000
 
 
+class DeviceStatus(StrEnum):
+    ONLINE = "online"
+    OFFLINE = "offline"
+    PLAYING = "playing"
+    PAUSED = "paused"
+
+
+def parse_device_status(value: JsonValue) -> DeviceStatus:
+    if isinstance(value, str) and value in DeviceStatus:
+        return DeviceStatus(value)
+    return DeviceStatus.OFFLINE
+
+
 class DeviceStatsDict(TypedDict):
     play_count: int
     play_duration_ms: int
-    status: str
+    status: DeviceStatus
     last_seen: str | None
     current_session_ms: NotRequired[int]
 
@@ -61,7 +75,7 @@ class DataStore(ABC):
     def save_device_stats(self, uuid: str, stats: DeviceStatsDict) -> None: ...
 
     @abstractmethod
-    def mark_device_status(self, uuid: str, status: str) -> None: ...
+    def mark_device_status(self, uuid: str, status: DeviceStatus) -> None: ...
 
     @abstractmethod
     def get_token_for_uuid(self, uuid: str) -> str | None: ...
@@ -145,12 +159,11 @@ class JSONDataStore(DataStore):
         stats_map = raw_stats if isinstance(raw_stats, dict) else {}
         play_count = stats_map.get("play_count", 0)
         play_duration_ms = stats_map.get("play_duration_ms", 0)
-        status = stats_map.get("status", "offline")
         last_seen = stats_map.get("last_seen")
         return {
             "play_count": play_count if isinstance(play_count, int) else 0,
             "play_duration_ms": play_duration_ms if isinstance(play_duration_ms, int) else 0,
-            "status": status if isinstance(status, str) else "offline",
+            "status": parse_device_status(stats_map.get("status")),
             "last_seen": last_seen if isinstance(last_seen, str) else None,
         }
 
@@ -172,7 +185,7 @@ class JSONDataStore(DataStore):
     def _stamp_last_seen(stats: DeviceStatsDict) -> None:
         stats["last_seen"] = datetime.now(UTC).isoformat()
 
-    def mark_device_status(self, uuid: str, status: str) -> None:
+    def mark_device_status(self, uuid: str, status: DeviceStatus) -> None:
         stats = self.get_device_stats(uuid)
         stats["status"] = status
         self._stamp_last_seen(stats)

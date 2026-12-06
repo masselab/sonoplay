@@ -28,7 +28,12 @@ class DeviceQuirksInput(TypedDict, total=False):
 
 
 class QuirkDeviceLike(Protocol):
-    uuid: str
+    @property
+    def uuid(self) -> str: ...
+    @property
+    def manufacturer(self) -> str: ...
+    @property
+    def model(self) -> str: ...
 
 
 DEFAULT_QUIRKS: DeviceQuirksDict = {
@@ -138,21 +143,16 @@ def _validate_quirks(quirks: Mapping[str, "JsonValue"] | DeviceQuirksInput) -> D
 
 
 def get_device_quirks(device: QuirkDeviceLike) -> DeviceQuirksDict:
-    uuid = getattr(device, "uuid", None)
-    if isinstance(uuid, str) and uuid and uuid in _quirks_cache:
+    uuid = device.uuid
+    if uuid and uuid in _quirks_cache:
         return _quirks_cache[uuid]
 
     quirks: DeviceQuirksDict = DEFAULT_QUIRKS.copy()
 
-    manufacturer = getattr(device, "manufacturer", None)
-    model = getattr(device, "model", None)
-    builtin = _get_builtin_quirks(
-        manufacturer if isinstance(manufacturer, str) else None,
-        model if isinstance(model, str) else None,
-    )
+    builtin = _get_builtin_quirks(device.manufacturer, device.model)
     quirks.update(_validate_quirks(builtin))
 
-    if isinstance(uuid, str) and uuid:
+    if uuid:
         user_overrides = _get_user_quirks(uuid)
         quirks.update(_validate_quirks(user_overrides))
         _quirks_cache[uuid] = quirks

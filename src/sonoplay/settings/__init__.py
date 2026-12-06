@@ -61,7 +61,11 @@ def atomic_write_text(path: Path, text: str) -> None:
 
 def quarantine_corrupt_file(path: Path) -> None:
     quarantined = path.with_name(f"{path.name}.corrupt-{datetime.now(UTC):%Y%m%dT%H%M%SZ}")
-    os.replace(path, quarantined)
+    try:
+        os.replace(path, quarantined)
+    except OSError as exc:
+        logger.error("%s is not valid JSON and could not be moved aside (%s); starting from an empty store", path, exc)
+        return
     logger.error("%s is not valid JSON; moved it to %s and starting from an empty store", path, quarantined)
 
 
@@ -148,6 +152,9 @@ class Settings(BaseSettings):
                     loaded: DataStoreMap = json.load(f)
             except (json.JSONDecodeError, UnicodeDecodeError):
                 quarantine_corrupt_file(p)
+                loaded = {}
+            except OSError as exc:
+                logger.error("cannot read %s (%s); using an empty store", p, exc)
                 loaded = {}
             object.__setattr__(self, "_data_cache", loaded)
             return loaded

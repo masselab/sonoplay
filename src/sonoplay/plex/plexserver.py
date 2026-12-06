@@ -272,12 +272,17 @@ async def on_new_dlna_device(location_url: str) -> None:
             _discovery_errors.popitem(last=False)
         return
     _discovery_errors.pop(location_url, None)
-    moved = next((known for known in devices if known.uuid == device.uuid), None)
-    if moved is not None:
-        logger.info("dlna device %s moved from %s to %s", device.name, moved.location_url, location_url)
-        await moved.remove_self()
+    known = next((existing for existing in devices if existing.uuid == device.uuid), None)
+    if known is not None:
+        if await _answers_at_its_location(known):
+            logger.debug("ignoring second location %s for %s at %s", location_url, known.name, known.location_url)
+            return
+        logger.info("dlna device %s moved from %s to %s", device.name, known.location_url, location_url)
+        await known.remove_self()
+    if not await add_device(device):
+        logger.debug("dlna device %s was registered concurrently from another location", device.name)
+        return
     logger.info("got new dlna device from %s", device.name)
-    await add_device(device)
     spawn(device.loop_subscribe(), name=f"dlna sub {device.name}")
     adapter = await adapter_by_device(device)
     settings.mark_device_status(device.uuid, "online")
@@ -291,6 +296,16 @@ async def on_new_dlna_device(location_url: str) -> None:
 
 
 _gdm_by_uuid: dict[str, PlexGDM] = {}
+_LOCATION_PROBE_TIMEOUT = aiohttp.ClientTimeout(total=3)
+
+
+async def _answers_at_its_location(device: DlnaDevice) -> bool:
+    try:
+        async with g.http.get(device.location_url, timeout=_LOCATION_PROBE_TIMEOUT) as response:
+            return response.ok
+    except (aiohttp.ClientError, TimeoutError):
+        return False
+
 
 dlna_discover = DlnaDiscover(on_new_dlna_device)
 

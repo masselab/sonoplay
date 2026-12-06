@@ -21,7 +21,7 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 import html
@@ -37,6 +37,7 @@ import aiohttp
 from dotmap import DotMap
 from starlette.datastructures import QueryParams
 
+from sonoplay.core.tasks import spawn
 from sonoplay.dlna.device_events import announce_device_disconnected
 from sonoplay.dlna.quirks import get_device_quirks
 from sonoplay.plex.play_queue import PlayQueue
@@ -136,8 +137,14 @@ _adapters_lock = asyncio.Lock()
 _stats_io_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="stats-io")
 
 
+def _log_stats_persistence_failure[R](future: Future[R]) -> None:
+    exc = future.exception()
+    if exc is not None:
+        logger.error("persisting device stats failed", exc_info=exc)
+
+
 def _persist_stats[**P, R](fn: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> None:
-    _stats_io_executor.submit(fn, *args, **kwargs)
+    _stats_io_executor.submit(fn, *args, **kwargs).add_done_callback(_log_stats_persistence_failure)
 
 
 async def adapter_by_device(
@@ -156,13 +163,14 @@ async def adapter_by_device(
 
 async def remove_adapter(adapter: "PlexDlnaAdapter") -> None:
     async with _adapters_lock:
-        if adapter.dlna.uuid in adapters:
-            plex_tv_task = getattr(adapter, "_plex_tv_task", None)
-            if plex_tv_task is not None and not plex_tv_task.done():
-                plex_tv_task.cancel()
-            if hasattr(adapter, "state") and adapter.state is not None:
-                adapter.state.shutdown()
-            del adapters[adapter.dlna.uuid]
+        if adapters.get(adapter.dlna.uuid) is not adapter:
+            return
+        del adapters[adapter.dlna.uuid]
+    plex_tv_task = adapter._plex_tv_task
+    if plex_tv_task is not None and not plex_tv_task.done():
+        plex_tv_task.cancel()
+    adapter.queue = None
+    await adapter.state.close()
 
 
 class PlexLib:
@@ -300,6 +308,7 @@ class DlnaState:
 
         self.looping_thread: Thread | None = None
         self._thread_should_stop = False
+        self._closed = False
         self.running_loop: asyncio.AbstractEventLoop | None = None
         self.state_change_callback = state_change_callback
         self._changed_state: DotMap | None = None
@@ -310,6 +319,8 @@ class DlnaState:
         self.start_looping()
 
     def start_looping(self) -> None:
+        if self._closed:
+            return
         if self.looping_thread is not None and self.looping_thread.is_alive():
             return
         if self.looping_thread is not None and not self.looping_thread.is_alive():
@@ -443,16 +454,12 @@ class DlnaState:
         self.last_access_time = datetime.now(UTC)
         self._wakeup_loop()
 
-    def __del__(self) -> None:
-        self._thread_should_stop = True
-
-    def shutdown(self) -> None:
-        already_shutting_down = self._thread_should_stop
-        if already_shutting_down:
-            return
+    async def close(self) -> None:
+        self._closed = True
+        self.state = "STOPPED"
         self._thread_should_stop = True
         self._wake_sleeping_loop_thread()
-        self._join_loop_thread()
+        await asyncio.to_thread(self._join_loop_thread)
 
     def _wake_sleeping_loop_thread(self) -> None:
         running_loop = getattr(self, "running_loop", None)
@@ -598,8 +605,11 @@ class DlnaState:
             check_count = 0
             one_batch_count = 500
             while not self._thread_should_stop:
-                async with self.change_session_lock:
-                    await self.check(client, check_count=check_count)
+                try:
+                    async with self.change_session_lock:
+                        await self.check(client, check_count=check_count)
+                except Exception:
+                    logger.exception("%s state poll failed", self.dlna.name)
                 check_count += 1
                 if check_count > one_batch_count:
                     check_count = 0
@@ -873,7 +883,7 @@ class PlexDlnaAdapter:
                 self._suppress_auto_next = False
                 self._in_false_stop_recovery = False
 
-        asyncio.run_coroutine_threadsafe(recover_playback(), self.loop)
+        spawn(recover_playback(), name=f"recover playback {self.dlna.name}")
 
     def attach_virtual_controller(self, controller: "VirtualDlnaDevice") -> None:
         self._virtual_controller_ref = weakref.ref(controller)
@@ -967,7 +977,7 @@ class PlexDlnaAdapter:
 
     def _launch_auto_next(self, auto_next: Awaitable[None]) -> None:
         self._hide_stop_from_plex_before_scheduling_auto_next()
-        asyncio.run_coroutine_threadsafe(self._with_no_notice(auto_next), self.loop)
+        spawn(self._with_no_notice(auto_next), name=f"auto next {self.dlna.name}")
 
     def _hide_stop_from_plex_before_scheduling_auto_next(self) -> None:
         self.no_notice = True
@@ -999,6 +1009,16 @@ class PlexDlnaAdapter:
     ) -> None:
         if self.loop.is_closed():
             return
+        try:
+            on_adapter_loop = asyncio.get_running_loop() is self.loop
+        except RuntimeError:
+            on_adapter_loop = False
+        if on_adapter_loop:
+            self._on_state_change(changed_state, polled_transport)
+        else:
+            self.loop.call_soon_threadsafe(self._on_state_change, changed_state, polled_transport)
+
+    def _on_state_change(self, changed_state: DotMap, polled_transport: tuple[str, str] | None) -> None:
         if changed_state and (
             __debug__
             or "elapsed" not in changed_state.keys()
@@ -1042,7 +1062,7 @@ class PlexDlnaAdapter:
             return
         n = self.check_auto_next(changed_state)
         if not n:
-            asyncio.run_coroutine_threadsafe(self.state_changed(changed_state), self.loop)
+            spawn(self.state_changed(changed_state), name=f"state changed {self.dlna.name}")
 
     def _reports_previous_uri_during_operation(self, reported_uri: str | None, reported_state: str | None) -> bool:
         return bool(
@@ -1117,10 +1137,8 @@ class PlexDlnaAdapter:
             "%s device rejected track even after transcode attempt, skipping to next",
             self.dlna.name,
         )
-        self._active_operation_id = 0
-        self._active_operation_event = None
-        self._transport_state_override = None
-        asyncio.run_coroutine_threadsafe(self.next(), self.loop)
+        self._abort_transport_operation_instead_of_waiting_for_its_retries()
+        spawn(self.next(), name=f"skip rejected track {self.dlna.name}")
 
     def _track_target_state_during_operation(
         self,
@@ -1159,7 +1177,7 @@ class PlexDlnaAdapter:
         self._forget_finished_operation_for_false_stop_protection()
         self._suppress_auto_next = True
         self._release_state_waiters()
-        asyncio.run_coroutine_threadsafe(self._notify_session_detached(), self.loop)
+        spawn(self._notify_session_detached(), name=f"session detached {self.dlna.name}")
 
     def _release_state_waiters(self) -> None:
         while self.wait_state_change_events:
@@ -1713,8 +1731,3 @@ class PlexDlnaAdapter:
             state["state"] = "playing"
             state["time"] = 0
         return state
-
-    def __del__(self) -> None:
-        state = getattr(self, "state", None)
-        if state is not None:
-            state._thread_should_stop = True

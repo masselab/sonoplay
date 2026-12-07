@@ -5,7 +5,7 @@ from sonoplay.settings.datastore import JSONDataStore
 
 def _make_store():
     mock_settings = MagicMock()
-    mock_settings.load_data.return_value = {"__meta__": {}}
+    mock_settings.load_meta.return_value = {}
     return JSONDataStore(mock_settings)
 
 

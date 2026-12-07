@@ -1,7 +1,9 @@
 import logging
+from typing import Annotated
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import Response
+from pydantic import StringConstraints
 
 from sonoplay.core.http import http_session
 from sonoplay.dlna.dlna_device import (
@@ -118,11 +120,11 @@ async def _verify_link_with_plex_tv(
 @router.post("/", response_model=None)
 async def link_device(
     request: Request,
-    name: str | None = Form(default=None),
+    name: Annotated[str, StringConstraints(strip_whitespace=True)] | None = Form(default=None),
     uuid: str = Form(...),
     pin_id: str | None = Form(default=None),
-    relink: str | None = Form(default=None),
-    check_status: str | None = Form(default=None),
+    relink: bool = Form(default=False),
+    check_status: bool = Form(default=False),
 ) -> dict[str, str] | Response:
     require_valid_uuid(uuid)
     device = await get_device_by_uuid(uuid)
@@ -130,14 +132,14 @@ async def link_device(
         raise HTTPException(404, f"device not found {uuid}")
     adapter = await adapter_by_device(device)
 
-    if check_status == "true":
+    if check_status:
         link_status = await _verify_link_with_plex_tv(device, adapter, uuid)
         if link_status is not None:
             return link_status
         pin, new_pin_id = await pin_login.get_pin(device)
         return {"status": "not_linked", "pin": pin, "pin_id": new_pin_id, "message": "Device is not linked"}
 
-    if relink == "true":
+    if relink:
         settings.set_token_for_uuid(uuid, None)
         pin_login.clear_pin_cache(uuid)
         pin, new_pin_id = await pin_login.get_pin(device)

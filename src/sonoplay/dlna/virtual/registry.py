@@ -121,9 +121,7 @@ async def load_virtual_devices() -> None:
         for uuid_value, device in list(_virtual_devices.items()):
             await _stop_virtual_runtime(uuid_value, device=device)
         _virtual_devices.clear()
-        raw = await read_store()
-        for entry in raw:
-            definition = VirtualDeviceDefinition.from_dict(entry)
+        for definition in await read_store():
             device = VirtualDlnaDevice(definition)
             _virtual_devices[device.uuid] = device
             await _ensure_virtual_runtime(device)

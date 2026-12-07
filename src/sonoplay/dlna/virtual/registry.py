@@ -277,7 +277,7 @@ async def list_physical_device_snapshots() -> list[PhysicalDeviceSnapshotDict]:
         await device.get_data()
         adapter = await adapter_by_device(device)
         stats = adapter.stats_snapshot()
-        status = stats.get("status", DeviceStatus.OFFLINE)
+        status = stats["status"]
         if status == DeviceStatus.PLAYING:
             lamp_class = "lamp-playing"
             label = "Playing"
@@ -296,8 +296,8 @@ async def list_physical_device_snapshots() -> list[PhysicalDeviceSnapshotDict]:
                 "status": status,
                 "status_class": lamp_class,
                 "status_label": label,
-                "play_count": stats.get("play_count", 0),
-                "play_duration_ms": stats.get("play_duration_ms", 0),
+                "play_count": stats["play_count"],
+                "play_duration_ms": stats["play_duration_ms"],
                 "capabilities_hash": capability_signature(device),
                 "services": sorted(device.services.keys()),
                 "volume": {

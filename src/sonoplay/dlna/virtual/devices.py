@@ -267,7 +267,7 @@ class VirtualDlnaDevice:
     def _is_playing_solo(adapter: "PlexDlnaAdapter") -> bool:
         state_value = adapter.state.state
         stats = adapter.stats_snapshot()
-        return (state_value == TransportState.PLAYING) or (stats.get("status") == DeviceStatus.PLAYING)
+        return (state_value == TransportState.PLAYING) or (stats["status"] == DeviceStatus.PLAYING)
 
     async def _stop_solo_playback_so_group_start_owns_transport_state(
         self, resolved: list["DlnaDevice"], member_adapters: list["PlexDlnaAdapter"]
@@ -338,8 +338,8 @@ class VirtualDlnaDevice:
             caps = self.member_capabilities[device.uuid]
             return map_volume_to_device(
                 volume_value,
-                caps.get("volume_min", 0),
-                caps.get("volume_max", 100),
+                caps["volume_min"],
+                caps["volume_max"],
             )
         return convert_volume(
             volume_value,
@@ -525,7 +525,7 @@ class VirtualDlnaDevice:
                 normalized_state = state_value.upper() if state_value else None
                 current_uri = adapter.state.current_uri
                 elapsed_ms = adapter.state.elapsed
-                status = stats.get("status", DeviceStatus.OFFLINE)
+                status = stats["status"]
 
                 if normalized_state == TransportState.PLAYING:
                     status = DeviceStatus.PLAYING
@@ -554,9 +554,9 @@ class VirtualDlnaDevice:
                         "ip": device.ip,
                         "status": status,
                         "available": available,
-                        "play_count": stats.get("play_count", 0),
-                        "play_duration_ms": stats.get("play_duration_ms", 0),
-                        "current_session_ms": stats.get("current_session_ms", 0),
+                        "play_count": stats["play_count"],
+                        "play_duration_ms": stats["play_duration_ms"],
+                        "current_session_ms": stats["current_session_ms"],
                         "capabilities_hash": capability_signature(device),
                     }
                 )
@@ -565,18 +565,18 @@ class VirtualDlnaDevice:
         return details
 
     def _unresolved_member_detail_always_offline(self, member_uuid: str) -> MemberDetailDict:
-        snapshot = self._metadata.get("members_snapshot", {}).get(member_uuid, {})
+        snapshot = self._metadata.get("members_snapshot", {}).get(member_uuid)
         stored_stats_may_still_say_playing = settings.get_device_stats(member_uuid)
         return {
             "uuid": member_uuid,
-            "name": snapshot.get("name", member_uuid),
-            "ip": snapshot.get("ip"),
+            "name": snapshot["name"] if snapshot else member_uuid,
+            "ip": snapshot["ip"] if snapshot else None,
             "status": DeviceStatus.OFFLINE,
             "available": False,
-            "play_count": stored_stats_may_still_say_playing.get("play_count", 0),
-            "play_duration_ms": stored_stats_may_still_say_playing.get("play_duration_ms", 0),
+            "play_count": stored_stats_may_still_say_playing["play_count"],
+            "play_duration_ms": stored_stats_may_still_say_playing["play_duration_ms"],
             "current_session_ms": stored_stats_may_still_say_playing.get("current_session_ms", 0),
-            "capabilities_hash": snapshot.get("capabilities_hash"),
+            "capabilities_hash": snapshot["capabilities_hash"] if snapshot else None,
         }
 
     async def summary(self) -> VirtualDeviceSummaryDict:
@@ -589,14 +589,14 @@ class VirtualDlnaDevice:
         plex_client: PlexClientInfoDict | None = None
 
         for detail in details:
-            status = detail.get("status", DeviceStatus.OFFLINE)
+            status = detail["status"]
             overall_status.append(status)
 
         virtual_adapter = await adapter_by_device(self)
         virtual_stats_excluding_members_solo_play = virtual_adapter.stats_snapshot()
-        aggregated_play_count = virtual_stats_excluding_members_solo_play.get("play_count", 0)
-        aggregated_play_duration = virtual_stats_excluding_members_solo_play.get("play_duration_ms", 0)
-        aggregated_session = virtual_stats_excluding_members_solo_play.get("current_session_ms", 0)
+        aggregated_play_count = virtual_stats_excluding_members_solo_play["play_count"]
+        aggregated_play_duration = virtual_stats_excluding_members_solo_play["play_duration_ms"]
+        aggregated_session = virtual_stats_excluding_members_solo_play["current_session_ms"]
 
         if virtual_adapter.current_track_info and current_track is None:
             current_track = now_playing_track(virtual_adapter.current_track_info, virtual_adapter.plex_lib)

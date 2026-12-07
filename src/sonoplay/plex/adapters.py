@@ -229,8 +229,8 @@ class PlexDlnaAdapter:
         self.wait_state_change_events: list[StateChangeWaiter] = []
         self.current_track_info: PlexTrack | None = None
         stored_stats = settings.get_device_stats(self.dlna.uuid)
-        self.stats_play_count: int = stored_stats.get("play_count", 0)
-        self.stats_play_duration_ms: int = stored_stats.get("play_duration_ms", 0)
+        self.stats_play_count: int = stored_stats["play_count"]
+        self.stats_play_duration_ms: int = stored_stats["play_duration_ms"]
         self.stats_session_start: datetime | None = None
         self._controlled_by_virtual_device = False
         self._virtual_controller_ref: weakref.ReferenceType[VirtualDlnaDevice] | None = None

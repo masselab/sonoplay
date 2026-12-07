@@ -162,6 +162,6 @@ def test_attributes_are_accessed_by_name_not_by_string() -> None:
         source = path.read_text(encoding="utf-8")
         violations.extend(_find_literal_reflective_attribute_access(path, source))
     assert not violations, (
-        "Access attributes directly so the type checker sees them; use `.get()` on DotMap/dict data, "
+        "Access attributes directly so the type checker sees them; use `.get()` only on genuinely optional dict keys, "
         "a typed accessor for another object's private state, or isinstance() for a union:\n" + "\n".join(violations)
     )

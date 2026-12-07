@@ -402,7 +402,7 @@ class VirtualDlnaDevice:
         playing_once_confirmed = TransportState.PLAYING if operation.state_confirmed else TransportState.TRANSITIONING
 
         if override_before_polling_members:
-            state_val = self._prioritize_state(state_val, override_before_polling_members["state"])
+            state_val = self._prioritize_state(state_val, override_before_polling_members.state)
 
         if not state_val:
             state_val = playing_once_confirmed if expected_uri else TransportState.STOPPED
@@ -423,7 +423,7 @@ class VirtualDlnaDevice:
         override_state = adapter.transport_operation().override
         current_uri = None
         if override_state:
-            current_uri = override_state["current_uri"] or self._active_target_uri
+            current_uri = override_state.current_uri or self._active_target_uri
         else:
             current_uri = self._active_target_uri
 

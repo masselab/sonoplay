@@ -1,17 +1,18 @@
 import asyncio
 from collections.abc import Awaitable
 from contextlib import suppress
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 import logging
 from threading import Thread, current_thread
 from typing import TYPE_CHECKING, Protocol
 
 import aiohttp
-from dotmap import DotMap
 
 from sonoplay.dlna.transport_state import TransportState
 from sonoplay.dlna.volume import convert_volume
 from sonoplay.dlna.xml import parse_timedelta
+from sonoplay.plex.state_change import FieldChange, StateChange
 from sonoplay.settings import settings
 
 if TYPE_CHECKING:
@@ -23,15 +24,13 @@ logger = logging.getLogger(__name__)
 class StateChangeCallback(Protocol):
     def __call__(
         self,
-        changed_state: DotMap,
+        changed_state: StateChange,
         *,
         polled_transport: tuple[str, str] | None = None,
     ) -> None: ...
 
 
 class DlnaState:
-    changing_attrs = ("state", "volume", "elapsed", "current_uri", "current_track_duration", "muted")
-
     ACTIVE_POLL_INTERVAL_SECONDS = 0.8
     WATCHED_IDLE_POLL_INTERVAL_SECONDS = 5.0
     CLIENT_INACTIVE_AFTER = timedelta(seconds=90)
@@ -52,7 +51,7 @@ class DlnaState:
         self._closed = False
         self.running_loop: asyncio.AbstractEventLoop | None = None
         self.state_change_callback = state_change_callback
-        self._changed_state: DotMap | None = None
+        self._changed_state: StateChange | None = None
         self.change_session_lock: asyncio.Lock | None = None
         self._check_all_next_loop = False
         self.looping_wait_event: asyncio.Event | None = None
@@ -97,9 +96,9 @@ class DlnaState:
                 own_loop.close()
 
     def begin_change_session(self) -> None:
-        self._changed_state = DotMap()
+        self._changed_state = StateChange()
 
-    def end_change_session(self) -> DotMap | None:
+    def end_change_session(self) -> StateChange | None:
         s = self._changed_state
         self._changed_state = None
         return s
@@ -132,18 +131,15 @@ class DlnaState:
         if value:
             self._wakeup_loop()
 
-    def _record_change[T](self, key: str, old_value: T, value: T) -> None:
-        if old_value != value and self._changed_state is not None:
-            self._changed_state[key] = value
-            self._changed_state.old[key] = old_value
-
     @property
     def state(self) -> str | None:
         return self._state
 
     @state.setter
     def state(self, value: str | None) -> None:
-        self._record_change("state", self._state, value)
+        recording = self._changed_state
+        if recording is not None and self._state != value:
+            self._changed_state = replace(recording, state=FieldChange(self._state, value))
         self._state = value
 
     @property
@@ -152,7 +148,9 @@ class DlnaState:
 
     @volume.setter
     def volume(self, value: int | None) -> None:
-        self._record_change("volume", self._volume, value)
+        recording = self._changed_state
+        if recording is not None and self._volume != value:
+            self._changed_state = replace(recording, volume=FieldChange(self._volume, value))
         self._volume = value
 
     @property
@@ -161,7 +159,9 @@ class DlnaState:
 
     @elapsed.setter
     def elapsed(self, value: int) -> None:
-        self._record_change("elapsed", self._elapsed, value)
+        recording = self._changed_state
+        if recording is not None and self._elapsed != value:
+            self._changed_state = replace(recording, elapsed=FieldChange(self._elapsed, value))
         self._elapsed = value
 
     @property
@@ -170,7 +170,9 @@ class DlnaState:
 
     @current_uri.setter
     def current_uri(self, value: str | None) -> None:
-        self._record_change("current_uri", self._current_uri, value)
+        recording = self._changed_state
+        if recording is not None and self._current_uri != value:
+            self._changed_state = replace(recording, current_uri=FieldChange(self._current_uri, value))
         self._current_uri = value
 
     @property
@@ -179,7 +181,11 @@ class DlnaState:
 
     @current_track_duration.setter
     def current_track_duration(self, value: int | None) -> None:
-        self._record_change("current_track_duration", self._current_track_duration, value)
+        recording = self._changed_state
+        if recording is not None and self._current_track_duration != value:
+            self._changed_state = replace(
+                recording, current_track_duration=FieldChange(self._current_track_duration, value)
+            )
         self._current_track_duration = value
 
     @property
@@ -188,7 +194,9 @@ class DlnaState:
 
     @muted.setter
     def muted(self, value: bool | None) -> None:
-        self._record_change("muted", self._muted, value)
+        recording = self._changed_state
+        if recording is not None and self._muted != value:
+            self._changed_state = replace(recording, muted=FieldChange(self._muted, value))
         self._muted = value
 
     def touch_access_time(self) -> None:

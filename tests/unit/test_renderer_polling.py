@@ -3,15 +3,15 @@ from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from dotmap import DotMap
 import pytest
 
 from sonoplay.dlna.renderer_replies import PositionInfo, TransportInfo
 from sonoplay.plex.adapters import PlexDlnaAdapter
 from sonoplay.plex.dlna_state import DlnaState
+from sonoplay.plex.state_change import StateChange
 
 
-def _skip_post_operation_and_auto_next_checks(change: DotMap) -> bool:
+def _skip_post_operation_and_auto_next_checks(change: StateChange) -> bool:
     return True
 
 

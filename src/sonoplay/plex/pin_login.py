@@ -1,7 +1,7 @@
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import logging
 import time
-from typing import TypedDict
 
 import aiohttp
 
@@ -16,7 +16,8 @@ PINS = "https://plex.tv/api/v2/pins"
 CHECKPINS = "https://plex.tv/api/v2/pins/{pin_id}"
 
 
-class PinCacheEntry(TypedDict):
+@dataclass(frozen=True)
+class PinCacheEntry:
     pin: str
     pin_id: str
     expires: datetime
@@ -27,20 +28,12 @@ _pin_cache: dict[str, PinCacheEntry] = {}
 PIN_CACHE_DURATION = timedelta(minutes=15)
 
 
-def _as_aware_datetime(expires: datetime | str) -> datetime:
-    parsed = datetime.fromisoformat(expires) if isinstance(expires, str) else expires
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=UTC)
-    return parsed
-
-
 def cleanup_expired_pins() -> int:
     now = datetime.now(UTC)
     expired_uuids = []
 
     for uuid, cached in _pin_cache.items():
-        expires = cached.get("expires")
-        if expires and _as_aware_datetime(expires) <= now:
+        if cached.expires <= now:
             expired_uuids.append(uuid)
 
     for uuid in expired_uuids:
@@ -50,7 +43,7 @@ def cleanup_expired_pins() -> int:
 
 
 def _evict_least_recently_added() -> None:
-    oldest_uuid = min(_pin_cache.items(), key=lambda entry: entry[1].get("added", 0))[0]
+    oldest_uuid = min(_pin_cache.items(), key=lambda entry: entry[1].added)[0]
     del _pin_cache[oldest_uuid]
 
 
@@ -69,8 +62,8 @@ def evict_if_needed() -> int:
 
 def _cached_unexpired_pin(device_uuid: str, now: datetime) -> tuple[str, str] | None:
     cached = _pin_cache.get(device_uuid)
-    if cached is not None and cached["expires"] > now:
-        return cached["pin"], cached["pin_id"]
+    if cached is not None and cached.expires > now:
+        return cached.pin, cached.pin_id
     return None
 
 
@@ -92,12 +85,9 @@ async def get_pin(device: PlexDeviceLike) -> tuple[str, str]:
             if not pin_code or not pin_id:
                 raise ValueError("plex.tv PIN reply has no code or id")
 
-            _pin_cache[device.uuid] = {
-                "pin": pin_code,
-                "pin_id": pin_id,
-                "expires": now + PIN_CACHE_DURATION,
-                "added": time.time(),
-            }
+            _pin_cache[device.uuid] = PinCacheEntry(
+                pin=pin_code, pin_id=pin_id, expires=now + PIN_CACHE_DURATION, added=time.time()
+            )
 
             return pin_code, pin_id
     except TimeoutError:

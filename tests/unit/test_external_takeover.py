@@ -4,11 +4,11 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from dotmap import DotMap
 import pytest
 
 from sonoplay.plex.adapters import PlexDlnaAdapter, adapters
 from sonoplay.plex.dlna_state import DlnaState
+from sonoplay.plex.state_change import FieldChange, StateChange, StateChangeWaiter
 from sonoplay.plex.subscribe import SubscribeManager, sub_man
 
 type AdapterFactory = Callable[..., PlexDlnaAdapter]
@@ -165,7 +165,7 @@ async def test_external_playback_takeover_detaches_without_calling_stop(make_ada
     adapter = make_adapter(uuid="dev-takeover", state_str="PLAYING", has_queue=True)
     adapter._last_finished_target_uri = "http://192.168.1.10:32400/library/parts/1/file.flac?X-Plex-Token=abc"
     wait_event = asyncio.Event()
-    adapter.wait_state_change_events.append({"event": wait_event, "interesting_fields": None})
+    adapter.wait_state_change_events.append(StateChangeWaiter(event=wait_event))
 
     notify_disc = AsyncMock()
     check_auto_next_mock = MagicMock(return_value=False)
@@ -174,7 +174,7 @@ async def test_external_playback_takeover_detaches_without_calling_stop(make_ada
         patch.object(sub_man, "notify_device_disconnected", notify_disc),
         patch.object(adapter, "check_auto_next", check_auto_next_mock),
     ):
-        changed = DotMap({"current_uri": "spotify:track:xyz", "state": "PLAYING"})
+        changed = StateChange(current_uri=FieldChange(None, "spotify:track:xyz"), state=FieldChange(None, "PLAYING"))
         adapter.state_changed_callback(changed)
         await _run_threadsafe_scheduled_callbacks()
 
@@ -187,7 +187,7 @@ async def test_external_playback_takeover_detaches_without_calling_stop(make_ada
     assert wait_event.is_set()
 
     adapter.state.state = "STOPPED"
-    stopped_after_takeover = DotMap({"state": "STOPPED", "old": {"state": "PLAYING"}})
+    stopped_after_takeover = StateChange(state=FieldChange("PLAYING", "STOPPED"))
     adapter.state_changed_callback(stopped_after_takeover)
     await _run_threadsafe_scheduled_callbacks()
     assert adapter.queue is None
@@ -206,12 +206,20 @@ async def test_no_false_takeover_on_empty_html_escaped_or_active_op(make_adapter
         patch.object(sub_man, "notify_device_disconnected", notify_disc),
         patch.object(adapter, "check_auto_next", MagicMock(return_value=False)),
     ):
-        adapter.state_changed_callback(DotMap({"current_uri": None, "state": "PLAYING"}))
-        adapter.state_changed_callback(DotMap({"current_uri": "", "state": "PLAYING"}))
-        adapter.state_changed_callback(DotMap({"current_uri": html_escaped_plex_uri, "state": "PLAYING"}))
+        adapter.state_changed_callback(
+            StateChange(current_uri=FieldChange("previous", None), state=FieldChange(None, "PLAYING"))
+        )
+        adapter.state_changed_callback(
+            StateChange(current_uri=FieldChange(None, ""), state=FieldChange(None, "PLAYING"))
+        )
+        adapter.state_changed_callback(
+            StateChange(current_uri=FieldChange(None, html_escaped_plex_uri), state=FieldChange(None, "PLAYING"))
+        )
         adapter._active_operation_id = 42
         adapter._active_target_uri = plex_uri
-        adapter.state_changed_callback(DotMap({"current_uri": "spotify:track:xyz", "state": "PLAYING"}))
+        adapter.state_changed_callback(
+            StateChange(current_uri=FieldChange(None, "spotify:track:xyz"), state=FieldChange(None, "PLAYING"))
+        )
         adapter._active_operation_id = 0
         await _run_threadsafe_scheduled_callbacks()
 

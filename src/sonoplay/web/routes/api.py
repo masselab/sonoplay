@@ -51,18 +51,7 @@ logger = logging.getLogger(__name__)
 
 
 def _count_user_configured_devices() -> int:
-    data = settings.load_data()
-    count = 0
-    for uuid, entry in data.items():
-        if not isinstance(entry, dict):
-            continue
-        if uuid.startswith("__"):
-            continue
-        token = entry.get("token")
-        alias = entry.get("alias")
-        if token or alias:
-            count += 1
-    return count
+    return sum(1 for record in settings.load_data().values() if record.get("token") or record.get("alias"))
 
 
 @router.get("/health")
@@ -111,24 +100,27 @@ async def api_virtual_devices() -> VirtualDevicesResponseDict:
     }
 
 
-@router.get("/api/onboarding")
-async def api_get_onboarding_state() -> OnboardingApiResponseDict:
+def _onboarding_response() -> OnboardingApiResponseDict:
     enabled = settings.enable_onboarding_wizard
     state = settings.datastore.get_onboarding_state()
-    stored_devices = len(settings.datastore.get_all_device_uuids())
     user_configured_devices = _count_user_configured_devices()
     virtual_device_count = len(list_virtual_devices())
-    eligible = enabled and not state.get("completed") and user_configured_devices == 0 and virtual_device_count == 0
+    eligible = enabled and not state["completed"] and user_configured_devices == 0 and virtual_device_count == 0
     return {
         "enabled": enabled,
         "completed": state["completed"],
-        "completed_at": state.get("completed_at"),
-        "steps": state.get("steps", {}),
+        "completed_at": state["completed_at"],
+        "steps": state["steps"],
         "eligible": eligible,
-        "stored_device_count": stored_devices,
+        "stored_device_count": len(settings.datastore.get_all_device_uuids()),
         "user_configured_device_count": user_configured_devices,
         "virtual_device_count": virtual_device_count,
     }
+
+
+@router.get("/api/onboarding")
+async def api_get_onboarding_state() -> OnboardingApiResponseDict:
+    return _onboarding_response()
 
 
 @router.post("/api/onboarding")
@@ -136,39 +128,12 @@ async def api_update_onboarding_state(payload: OnboardingStateUpdate) -> Onboard
     if not settings.enable_onboarding_wizard:
         raise HTTPException(status_code=400, detail={"message": "Onboarding wizard disabled"})
 
-    completed_at = None
-    if payload.completed is True:
-        completed_at = datetime.now(UTC).isoformat()
-    elif payload.completed is False:
-        completed_at = None
-
     settings.datastore.set_onboarding_state(
         completed=payload.completed,
-        steps=payload.steps if payload.steps is not None else None,
-        completed_at=completed_at,
+        steps=payload.steps,
+        completed_at=datetime.now(UTC).isoformat() if payload.completed is True else None,
     )
-
-    state = settings.datastore.get_onboarding_state()
-    stored_devices = len(settings.datastore.get_all_device_uuids())
-    user_configured_devices = _count_user_configured_devices()
-    virtual_device_count = len(list_virtual_devices())
-    eligible = (
-        settings.enable_onboarding_wizard
-        and not state.get("completed")
-        and user_configured_devices == 0
-        and virtual_device_count == 0
-    )
-
-    return {
-        "enabled": settings.enable_onboarding_wizard,
-        "completed": state["completed"],
-        "completed_at": state.get("completed_at"),
-        "steps": state.get("steps", {}),
-        "eligible": eligible,
-        "stored_device_count": stored_devices,
-        "user_configured_device_count": user_configured_devices,
-        "virtual_device_count": virtual_device_count,
-    }
+    return _onboarding_response()
 
 
 def _audio_slider_presets_for_ui() -> AudioPresetsDict:
@@ -196,8 +161,8 @@ def _audio_slider_presets_for_ui() -> AudioPresetsDict:
 async def api_get_audio_settings() -> AudioSettingsResponseDict:
     stored = settings.datastore.get_audio_settings()
     return {
-        "bitrate_kbps": stored.get("bitrate_kbps"),
-        "sample_rate_hz": stored.get("sample_rate_hz"),
+        "bitrate_kbps": stored["bitrate_kbps"],
+        "sample_rate_hz": stored["sample_rate_hz"],
         "presets": _audio_slider_presets_for_ui(),
     }
 
@@ -210,16 +175,16 @@ async def api_update_audio_settings(payload: AudioSettingsUpdate) -> AudioSettin
     stored = settings.datastore.get_audio_settings()
     return {
         "success": True,
-        "bitrate_kbps": stored.get("bitrate_kbps"),
-        "sample_rate_hz": stored.get("sample_rate_hz"),
+        "bitrate_kbps": stored["bitrate_kbps"],
+        "sample_rate_hz": stored["sample_rate_hz"],
     }
 
 
 @router.post("/api/virtual-devices")
 async def api_create_virtual_device(payload: VirtualDeviceCreatePayload) -> VirtualDeviceSummaryDict:
     try:
-        summary = await create_virtual_device(payload.name.strip(), payload.member_uuids)
-        logger.info(f"Virtual device created: {summary.get('name', 'unknown')} ({summary.get('uuid', 'unknown')})")
+        summary = await create_virtual_device(payload.name, payload.member_uuids)
+        logger.info("Virtual device created: %s (%s)", summary["name"], summary["uuid"])
     except Exception as exc:
         _virtual_device_error_to_http(exc)
     return summary
@@ -233,7 +198,7 @@ async def api_update_virtual_device(virtual_uuid: str, payload: VirtualDeviceUpd
     try:
         summary = await update_virtual_device(
             virtual_uuid,
-            name=payload.name.strip() if payload.name else None,
+            name=payload.name,
             member_uuids=payload.member_uuids,
         )
     except Exception as exc:

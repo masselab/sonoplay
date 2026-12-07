@@ -1,6 +1,6 @@
-from typing import NotRequired, TypedDict
+from typing import Annotated, NotRequired, TypedDict
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
 from sonoplay.dlna.virtual.devices import VirtualDeviceSummaryDict
 from sonoplay.dlna.virtual.registry import (
@@ -8,16 +8,27 @@ from sonoplay.dlna.virtual.registry import (
 )
 from sonoplay.plex.now_playing import NowPlayingTrackDict
 from sonoplay.settings.datastore import JsonObject
+from sonoplay.web.validation import is_valid_device_uuid
+
+
+def _require_device_id(value: str) -> str:
+    if not is_valid_device_uuid(value):
+        raise ValueError("Invalid UUID format")
+    return value
+
+
+type DeviceName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+type DeviceId = Annotated[str, AfterValidator(_require_device_id)]
 
 
 class VirtualDeviceCreatePayload(BaseModel):
-    name: str = Field(..., min_length=1)
-    member_uuids: list[str] = Field(..., min_length=1)
+    name: DeviceName
+    member_uuids: list[DeviceId] = Field(..., min_length=1)
 
 
 class VirtualDeviceUpdatePayload(BaseModel):
-    name: str | None = Field(default=None, min_length=1)
-    member_uuids: list[str] | None = Field(default=None, min_length=1)
+    name: DeviceName | None = None
+    member_uuids: list[DeviceId] | None = Field(default=None, min_length=1)
 
 
 class OnboardingStateUpdate(BaseModel):

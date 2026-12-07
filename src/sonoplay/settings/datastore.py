@@ -1,23 +1,28 @@
 from abc import ABC, abstractmethod
 from collections.abc import Callable
-from copy import deepcopy
-from datetime import UTC, datetime
+from dataclasses import dataclass, field
 from enum import StrEnum
+import logging
 import threading
-from typing import TYPE_CHECKING, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Annotated, NotRequired, TypedDict
+
+from pydantic import BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationError, with_config
 
 if TYPE_CHECKING:
     from sonoplay.settings import Settings
 
+logger = logging.getLogger(__name__)
+
 type JsonPrimitive = str | int | float | bool | None
 type JsonValue = JsonPrimitive | list[JsonValue] | dict[str, JsonValue]
 type JsonObject = dict[str, JsonValue]
-type DataStoreMap = dict[str, JsonObject]
 
 data_file_lock = threading.RLock()
 
 TRANSCODE_THRESHOLD_KBPS_ABOVE_CD_QUALITY = 1500
 SONOS_MAX_SAMPLE_RATE_HZ = 48000
+META_KEY = "__meta__"
+WRITTEN_BY_US = ConfigDict(strict=True)
 
 
 class DeviceStatus(StrEnum):
@@ -27,33 +32,62 @@ class DeviceStatus(StrEnum):
     PAUSED = "paused"
 
 
-def parse_device_status(value: JsonValue) -> DeviceStatus:
-    if isinstance(value, str) and value in DeviceStatus:
-        return DeviceStatus(value)
-    return DeviceStatus.OFFLINE
-
-
+@with_config(WRITTEN_BY_US)
 class DeviceStatsDict(TypedDict):
     play_count: int
     play_duration_ms: int
-    status: DeviceStatus
+    status: Annotated[DeviceStatus, Field(strict=False)]
     last_seen: str | None
     current_session_ms: NotRequired[int]
 
 
-class DeviceQuirksDict(TypedDict, total=False):
-    ignore_premature_stopped: bool
-    wait_for_can_play: bool
-    subscription_timeout: int | None
-    detect_end_by_elapsed: bool
-    control_timeout: float | None
+def fresh_device_stats() -> DeviceStatsDict:
+    return {
+        "play_count": 0,
+        "play_duration_ms": 0,
+        "status": DeviceStatus.OFFLINE,
+        "last_seen": None,
+    }
 
 
+def _fill_stats_keys_missing_from_old_files(stored: JsonValue) -> JsonValue:
+    if not isinstance(stored, dict):
+        return stored
+    stats_from_old_file_with_defaults: JsonObject = {
+        "play_count": 0,
+        "play_duration_ms": 0,
+        "status": DeviceStatus.OFFLINE,
+        "last_seen": None,
+    }
+    stats_from_old_file_with_defaults.update(stored)
+    return stats_from_old_file_with_defaults
+
+
+@with_config(WRITTEN_BY_US)
 class DeviceRecordDict(TypedDict, total=False):
     token: str | None
     alias: str
-    stats: DeviceStatsDict
-    quirks: DeviceQuirksDict
+    stats: Annotated[DeviceStatsDict, BeforeValidator(_fill_stats_keys_missing_from_old_files)]
+    quirks: JsonObject
+
+
+@with_config(WRITTEN_BY_US)
+class StoredOnboardingDict(TypedDict, total=False):
+    completed: bool
+    completed_at: str | None
+    steps: JsonObject
+
+
+@with_config(WRITTEN_BY_US)
+class StoredAudioSettingsDict(TypedDict, total=False):
+    bitrate_kbps: int | None
+    sample_rate_hz: int | None
+
+
+@with_config(WRITTEN_BY_US)
+class MetaRecordDict(TypedDict, total=False):
+    onboarding: StoredOnboardingDict
+    audio_settings: StoredAudioSettingsDict
 
 
 class OnboardingStateDict(TypedDict):
@@ -67,25 +101,49 @@ class AudioSettingsDict(TypedDict):
     sample_rate_hz: int | None
 
 
+@dataclass
+class DataFileContents:
+    devices: dict[str, DeviceRecordDict] = field(default_factory=dict)
+    meta: MetaRecordDict = field(default_factory=MetaRecordDict)
+
+
+_device_record_adapter = TypeAdapter(DeviceRecordDict)
+_meta_record_adapter = TypeAdapter(MetaRecordDict)
+
+
+def validate_keeping_valid_fields[T](adapter: TypeAdapter[T], raw: JsonValue, entry_name: str) -> T | None:
+    try:
+        return adapter.validate_python(raw)
+    except ValidationError as error:
+        if not isinstance(raw, dict):
+            logger.warning("dropping stored entry %s: expected a JSON object", entry_name)
+            return None
+        invalid_fields = {str(issue["loc"][0]) for issue in error.errors() if issue["loc"]}
+        valid_fields = {key: value for key, value in raw.items() if key not in invalid_fields}
+    try:
+        validated = adapter.validate_python(valid_fields)
+    except ValidationError:
+        logger.warning("dropping stored entry %s: invalid fields %s", entry_name, sorted(invalid_fields))
+        return None
+    logger.warning("dropping invalid fields %s of stored entry %s", sorted(invalid_fields), entry_name)
+    return validated
+
+
+def parse_data_file(raw: JsonObject) -> DataFileContents:
+    contents = DataFileContents()
+    for key, value in raw.items():
+        if key == META_KEY:
+            meta = validate_keeping_valid_fields(_meta_record_adapter, value, key)
+            if meta is not None:
+                contents.meta = meta
+            continue
+        record = validate_keeping_valid_fields(_device_record_adapter, value, key)
+        if record is not None:
+            contents.devices[key] = record
+    return contents
+
+
 class DataStore(ABC):
-    @abstractmethod
-    def get_device_stats(self, uuid: str) -> DeviceStatsDict: ...
-
-    @abstractmethod
-    def save_device_stats(self, uuid: str, stats: DeviceStatsDict) -> None: ...
-
-    @abstractmethod
-    def mark_device_status(self, uuid: str, status: DeviceStatus) -> None: ...
-
-    @abstractmethod
-    def get_token_for_uuid(self, uuid: str) -> str | None: ...
-
-    @abstractmethod
-    def set_token_for_uuid(self, uuid: str, token: str) -> None: ...
-
-    @abstractmethod
-    def save_dlna_name_alias(self, uuid: str, name: str) -> None: ...
-
     @abstractmethod
     def get_all_device_uuids(self) -> list[str]: ...
 
@@ -129,106 +187,22 @@ class JSONDataStore(DataStore):
     def __init__(self, settings_instance: "Settings") -> None:
         self._settings = settings_instance
 
-    _META_KEY = "__meta__"
-
-    def _load_data(self) -> DataStoreMap:
-        return dict(self._settings.load_data())
-
-    def _mutate_entry(self, uuid: str, mutator: Callable[[JsonObject], None]) -> None:
+    def _mutate_meta(self, mutator: Callable[[MetaRecordDict], None]) -> None:
         with data_file_lock:
-            data = self._load_data()
-            raw_entry = data.get(uuid)
-            entry: JsonObject = dict(raw_entry) if isinstance(raw_entry, dict) else {}
-            mutator(entry)
-            data[uuid] = entry
-            self._settings.save_data(data)
-
-    def _mutate_meta(self, mutator: Callable[[JsonObject], None]) -> None:
-        with data_file_lock:
-            data = self._load_data()
-            raw_meta = data.get(self._META_KEY)
-            meta: JsonObject = dict(raw_meta) if isinstance(raw_meta, dict) else {}
+            meta = self._settings.load_meta()
             mutator(meta)
-            data[self._META_KEY] = meta
-            self._settings.save_data(data)
-
-    def get_device_stats(self, uuid: str) -> DeviceStatsDict:
-        data = self._load_data()
-        entry = data.get(uuid)
-        raw_stats = entry.get("stats") if isinstance(entry, dict) else None
-        stats_map = raw_stats if isinstance(raw_stats, dict) else {}
-        play_count = stats_map.get("play_count", 0)
-        play_duration_ms = stats_map.get("play_duration_ms", 0)
-        last_seen = stats_map.get("last_seen")
-        return {
-            "play_count": play_count if isinstance(play_count, int) else 0,
-            "play_duration_ms": play_duration_ms if isinstance(play_duration_ms, int) else 0,
-            "status": parse_device_status(stats_map.get("status")),
-            "last_seen": last_seen if isinstance(last_seen, str) else None,
-        }
-
-    def save_device_stats(self, uuid: str, stats: DeviceStatsDict) -> None:
-        def mutator(entry: JsonObject) -> None:
-            stats_obj: JsonObject = {
-                "play_count": stats["play_count"],
-                "play_duration_ms": stats["play_duration_ms"],
-                "status": stats["status"],
-                "last_seen": stats["last_seen"],
-            }
-            if "current_session_ms" in stats:
-                stats_obj["current_session_ms"] = stats["current_session_ms"]
-            entry["stats"] = stats_obj
-
-        self._mutate_entry(uuid, mutator)
-
-    @staticmethod
-    def _stamp_last_seen(stats: DeviceStatsDict) -> None:
-        stats["last_seen"] = datetime.now(UTC).isoformat()
-
-    def mark_device_status(self, uuid: str, status: DeviceStatus) -> None:
-        stats = self.get_device_stats(uuid)
-        stats["status"] = status
-        self._stamp_last_seen(stats)
-        self.save_device_stats(uuid, stats)
-
-    def get_token_for_uuid(self, uuid: str) -> str | None:
-        data = self._load_data()
-        entry = data.get(uuid)
-        token = entry.get("token") if isinstance(entry, dict) else None
-        return token if isinstance(token, str) else None
-
-    def set_token_for_uuid(self, uuid: str, token: str) -> None:
-        def mutator(entry: JsonObject) -> None:
-            entry["token"] = token
-
-        self._mutate_entry(uuid, mutator)
-
-    def save_dlna_name_alias(self, uuid: str, name: str) -> None:
-        def mutator(entry: JsonObject) -> None:
-            entry["alias"] = name
-
-        self._mutate_entry(uuid, mutator)
+            self._settings.save_meta(meta)
 
     def get_all_device_uuids(self) -> list[str]:
-        data = self._load_data()
-        return [uuid for uuid in data.keys() if uuid != self._META_KEY]
+        return list(self._settings.load_data())
 
     def get_onboarding_state(self) -> OnboardingStateDict:
-        data = self._load_data()
-        raw_meta = data.get(self._META_KEY)
-        meta: JsonObject = dict(raw_meta) if isinstance(raw_meta, dict) else {}
-        onboarding: OnboardingStateDict = deepcopy(DEFAULT_ONBOARDING_STATE)
-        stored_state = meta.get("onboarding")
-        if isinstance(stored_state, dict):
-            completed = stored_state.get("completed")
-            if isinstance(completed, bool):
-                onboarding["completed"] = completed
-            completed_at = stored_state.get("completed_at")
-            if isinstance(completed_at, str) or completed_at is None:
-                onboarding["completed_at"] = completed_at
-            steps = stored_state.get("steps")
-            onboarding["steps"] = dict(steps) if isinstance(steps, dict) else {}
-        return onboarding
+        stored = self._settings.load_meta().get("onboarding", StoredOnboardingDict())
+        return {
+            "completed": stored.get("completed", DEFAULT_ONBOARDING_STATE["completed"]),
+            "completed_at": stored.get("completed_at", DEFAULT_ONBOARDING_STATE["completed_at"]),
+            "steps": dict(stored.get("steps", DEFAULT_ONBOARDING_STATE["steps"])),
+        }
 
     def set_onboarding_state(
         self,
@@ -237,35 +211,23 @@ class JSONDataStore(DataStore):
         steps: JsonObject | None = None,
         completed_at: str | None = None,
     ) -> None:
-        def mutator(meta: JsonObject) -> None:
-            raw_onboarding = meta.get("onboarding")
-            onboarding: JsonObject = dict(raw_onboarding) if isinstance(raw_onboarding, dict) else {}
+        def mutator(meta: MetaRecordDict) -> None:
+            onboarding = meta.setdefault("onboarding", StoredOnboardingDict())
             if completed is not None:
                 onboarding["completed"] = completed
             if steps is not None:
                 onboarding["steps"] = dict(steps)
             if completed_at is not None:
                 onboarding["completed_at"] = completed_at
-            meta["onboarding"] = onboarding
 
         self._mutate_meta(mutator)
 
     def get_audio_settings(self) -> AudioSettingsDict:
-        data = self._load_data()
-        raw_meta = data.get(self._META_KEY)
-        meta: JsonObject = dict(raw_meta) if isinstance(raw_meta, dict) else {}
-        audio: AudioSettingsDict = deepcopy(DEFAULT_AUDIO_SETTINGS)
-        stored = meta.get("audio_settings")
-        if isinstance(stored, dict):
-            if "bitrate_kbps" in stored:
-                bitrate = stored["bitrate_kbps"]
-                if isinstance(bitrate, int) or bitrate is None:
-                    audio["bitrate_kbps"] = bitrate
-            if "sample_rate_hz" in stored:
-                sample_rate = stored["sample_rate_hz"]
-                if isinstance(sample_rate, int) or sample_rate is None:
-                    audio["sample_rate_hz"] = sample_rate
-        return audio
+        stored = self._settings.load_meta().get("audio_settings", StoredAudioSettingsDict())
+        return {
+            "bitrate_kbps": stored.get("bitrate_kbps", DEFAULT_AUDIO_SETTINGS["bitrate_kbps"]),
+            "sample_rate_hz": stored.get("sample_rate_hz", DEFAULT_AUDIO_SETTINGS["sample_rate_hz"]),
+        }
 
     def set_audio_settings(
         self,
@@ -273,13 +235,11 @@ class JSONDataStore(DataStore):
         bitrate_kbps: int | None = None,
         sample_rate_hz: int | None = None,
     ) -> None:
-        def mutator(meta: JsonObject) -> None:
-            raw_audio = meta.get("audio_settings")
-            audio: JsonObject = dict(raw_audio) if isinstance(raw_audio, dict) else {}
+        def mutator(meta: MetaRecordDict) -> None:
+            audio = meta.setdefault("audio_settings", StoredAudioSettingsDict())
             if bitrate_kbps is not None:
                 audio["bitrate_kbps"] = bitrate_kbps if bitrate_kbps > 0 else None
             if sample_rate_hz is not None:
                 audio["sample_rate_hz"] = sample_rate_hz if sample_rate_hz > 0 else None
-            meta["audio_settings"] = audio
 
         self._mutate_meta(mutator)

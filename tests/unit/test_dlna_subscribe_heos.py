@@ -2,7 +2,6 @@ from collections.abc import Iterator
 from unittest.mock import patch
 
 import aiohttp
-from dotmap import DotMap
 import pytest
 
 from sonoplay.core import http
@@ -90,7 +89,7 @@ def _make_heos_device(uuid: str) -> tuple[DlnaDevice, DlnaDeviceService]:
     device.name = "Denon Home 150"
     device.manufacturer = "Denon"
     device.model = "Denon Home 150"
-    device.info = DotMap()
+    device.info = {}
     service = DlnaDeviceService(
         {
             "serviceType": UPNP_AVT_SERVICE_TYPE,

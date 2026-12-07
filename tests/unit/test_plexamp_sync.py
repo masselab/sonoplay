@@ -5,12 +5,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
-from dotmap import DotMap
 import pytest
 
 from sonoplay.dlna.renderer_replies import PositionInfo, TransportInfo
-from sonoplay.plex.adapters import PlexDlnaAdapter, adapters
+from sonoplay.dlna.transport_state import TransportState
+from sonoplay.plex.adapters import PlexDlnaAdapter, TransportStateOverride, adapters
 from sonoplay.plex.dlna_state import DlnaState
+from sonoplay.plex.state_change import FieldChange, StateChange, StateField
 from sonoplay.plex.subscribe import TIMELINE_STOPPED, SubscribeManager
 from sonoplay.web.routes.player import timeline_poll
 
@@ -235,7 +236,9 @@ async def test_remove_subscriber_skips_stop_subscribe_when_active(make_adapter: 
 @pytest.mark.asyncio
 async def test_get_state_and_msg_for_device_preserve_playing_during_transition(make_adapter: AdapterFactory) -> None:
     adapter = make_adapter(uuid="dev-trans", state_str="STOPPED", has_queue=True)
-    adapter._transport_state_override = {"state": "TRANSITIONING", "current_uri": "http://example.com/2.flac"}
+    adapter._transport_state_override = TransportStateOverride(
+        TransportState.TRANSITIONING, "http://example.com/2.flac"
+    )
 
     state = await adapter.get_state()
     assert state["state"] == "playing"
@@ -335,7 +338,9 @@ async def test_dlna_state_check_ignores_empty_state_and_callback_runs_on_adapter
     mock_loop.is_running.return_value = True
     adapter.loop = mock_loop
 
-    changed = DotMap({"current_uri": "http://example.com/track.flac", "state": "PLAYING"})
+    changed = StateChange(
+        current_uri=FieldChange(None, "http://example.com/track.flac"), state=FieldChange(None, "PLAYING")
+    )
     polled = ("http://example.com/track.flac", "PLAYING")
     adapter.state_changed_callback(changed, polled_transport=polled)
 
@@ -347,10 +352,10 @@ async def test_dlna_state_check_ignores_empty_state_and_callback_runs_on_adapter
 async def test_wait_for_event_returns_on_change_and_cleans_up_on_timeout(make_adapter: AdapterFactory) -> None:
     adapter = make_adapter(uuid="dev-wait", state_str="PLAYING", has_queue=True)
 
-    waiter = asyncio.create_task(adapter.wait_for_event(interesting_fields=["volume"]))
+    waiter = asyncio.create_task(adapter.wait_for_event(fields=frozenset({StateField.VOLUME})))
     await asyncio.sleep(0)
     assert len(adapter.wait_state_change_events) == 1
-    adapter.wait_state_change_events[0]["event"].set()
+    adapter.wait_state_change_events[0].event.set()
     await asyncio.wait_for(waiter, 1)
     assert adapter.wait_state_change_events == []
 

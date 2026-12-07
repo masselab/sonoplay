@@ -1,17 +1,18 @@
 import asyncio
 from unittest.mock import MagicMock
 
-from dotmap import DotMap
 import pytest
 
 import sonoplay.dlna.quirks
-from sonoplay.plex.adapters import PlexDlnaAdapter
+from sonoplay.dlna.transport_state import TransportState
+from sonoplay.plex.adapters import PlexDlnaAdapter, TransportStateOverride
+from sonoplay.plex.state_change import FieldChange, StateChange
 
 OLD_URI = "http://pms/library/parts/1/file.flac"
 NEW_URI = "http://pms/library/parts/2/file.flac"
 
 
-def _skip_post_operation_and_auto_next_checks(change: DotMap) -> bool:
+def _skip_post_operation_and_auto_next_checks(change: StateChange) -> bool:
     return True
 
 
@@ -32,35 +33,37 @@ def loading_adapter(monkeypatch: pytest.MonkeyPatch, uninitialized_adapter: Plex
     adapter._active_operation_uri_confirmed = False
     adapter._active_operation_state_ready = False
     adapter._active_operation_state_confirmed = False
-    adapter._transport_state_override = {"state": "TRANSITIONING"}
+    adapter._transport_state_override = TransportStateOverride(TransportState.TRANSITIONING, None)
     adapter._check_post_operation_false_stop = _skip_post_operation_and_auto_next_checks
     return adapter
 
 
 def test_premature_stopped_with_target_uri_keeps_uri_confirmation(loading_adapter):
     loading_adapter._on_state_change(
-        DotMap(state="STOPPED", current_uri=NEW_URI, old={"state": "TRANSITIONING", "current_uri": OLD_URI}), None
+        StateChange(state=FieldChange("TRANSITIONING", "STOPPED"), current_uri=FieldChange(OLD_URI, NEW_URI)), None
     )
     assert loading_adapter._active_operation_uri_confirmed
 
-    loading_adapter._on_state_change(DotMap(state="PLAYING", old={"state": "TRANSITIONING"}), None)
+    loading_adapter._on_state_change(StateChange(state=FieldChange("TRANSITIONING", "PLAYING")), None)
     assert loading_adapter._active_operation_state_confirmed
     assert loading_adapter._active_operation_event.is_set()
 
 
 def test_premature_stopped_for_another_uri_confirms_nothing(loading_adapter):
-    loading_adapter._on_state_change(DotMap(state="STOPPED", current_uri=OLD_URI, old={"state": "TRANSITIONING"}), None)
+    loading_adapter._on_state_change(
+        StateChange(state=FieldChange("TRANSITIONING", "STOPPED"), current_uri=FieldChange(None, OLD_URI)), None
+    )
     assert not loading_adapter._active_operation_uri_confirmed
 
 
 def test_poll_still_playing_previous_track_does_not_confirm_track_switch(loading_adapter):
-    poll_started_before_set_uri = DotMap(
-        current_uri=OLD_URI, state="PLAYING", old={"current_uri": None, "state": "TRANSITIONING"}
+    poll_started_before_set_uri = StateChange(
+        current_uri=FieldChange(None, OLD_URI), state=FieldChange("TRANSITIONING", "PLAYING")
     )
-    poll_sees_new_uri_still_loading = DotMap(
-        current_uri=NEW_URI, state="TRANSITIONING", old={"current_uri": OLD_URI, "state": "PLAYING"}
+    poll_sees_new_uri_still_loading = StateChange(
+        current_uri=FieldChange(OLD_URI, NEW_URI), state=FieldChange("PLAYING", "TRANSITIONING")
     )
-    new_track_starts = DotMap(state="PLAYING", old={"state": "TRANSITIONING"})
+    new_track_starts = StateChange(state=FieldChange("TRANSITIONING", "PLAYING"))
 
     loading_adapter._on_state_change(poll_started_before_set_uri, None)
     loading_adapter._on_state_change(poll_sees_new_uri_still_loading, None)

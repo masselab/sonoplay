@@ -6,6 +6,7 @@ from sonoplay.dlna.virtual.devices import VirtualDeviceSummaryDict
 from sonoplay.dlna.virtual.registry import (
     PhysicalDeviceSnapshotDict,
 )
+from sonoplay.plex.now_playing import NowPlayingTrackDict
 from sonoplay.settings.datastore import JsonObject
 
 
@@ -93,20 +94,6 @@ class PlexClientInfoDict(TypedDict):
     machine_id: str
 
 
-class ApiTrackInfoDict(TypedDict):
-    title: str | None
-    artist: str | None
-    album: str | None
-    duration: int | None
-    key: str | None
-    ratingKey: str | None
-    grandparentKey: str | None
-    parentKey: str | None
-    grandparentRatingKey: str | None
-    parentRatingKey: str | None
-    plex_web_url: NotRequired[str]
-
-
 class ApiDeviceEntryDict(TypedDict):
     uuid: str
     name: str
@@ -118,7 +105,7 @@ class ApiDeviceEntryDict(TypedDict):
     play_duration_ms: int
     current_session_ms: int
     elapsed_ms: int
-    current_track: ApiTrackInfoDict | None
+    current_track: NowPlayingTrackDict | None
     artwork_urls: list[str]
     plex_client: PlexClientInfoDict | None
     pin: NotRequired[str]

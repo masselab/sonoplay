@@ -45,6 +45,7 @@ from sonoplay.dlna.volume import convert_volume
 from sonoplay.dlna.xml import XmlValue, extract_value
 from sonoplay.plex.dlna_state import DlnaState
 from sonoplay.plex.headers import pms_header
+from sonoplay.plex.models import PlexTrack
 from sonoplay.plex.play_queue import PlayQueue
 from sonoplay.plex.play_state import PlexPlayState
 from sonoplay.plex.plex_lib import PlexLib
@@ -227,7 +228,7 @@ class PlexDlnaAdapter:
         self.no_notice = False
         self.loop = asyncio.get_running_loop()
         self.wait_state_change_events: list[WaitStateChangeEntry] = []
-        self.current_track_info: DotMap | None = None
+        self.current_track_info: PlexTrack | None = None
         stored_stats = settings.get_device_stats(self.dlna.uuid)
         self.stats_play_count: int = stored_stats.get("play_count", 0)
         self.stats_play_duration_ms: int = stored_stats.get("play_duration_ms", 0)
@@ -454,6 +455,7 @@ class PlexDlnaAdapter:
             and not changed.state
             and not changed.current_uri
             and self.current_track_info
+            and self.current_track_info.duration is not None
         ):
             if self._elapsed_reached_track_end(changed, self.current_track_info.duration):
                 logger.info(
@@ -816,7 +818,7 @@ class PlexDlnaAdapter:
 
         self.state.update(uri=None)
         self.queue = self.plex_lib.get_queue(container_key)
-        await self.queue.get_info()
+        await self.queue.ensure_loaded()
         await self.play_selected_queue_item(offset=offset, paused=paused)
 
     async def play_selected_queue_item(self, offset: int = 0, paused: bool = False) -> None:
@@ -827,11 +829,11 @@ class PlexDlnaAdapter:
 
         needs_transcode = not queue.is_track_playable(track)
         if needs_transcode:
-            title = track.get("title", "Unknown")
-            artist = track.get("grandparentTitle", "Unknown Artist")
-            media = track.Media[0] if track.get("Media") else None
-            bitrate = media.get("bitrate", "unknown") if media else "unknown"
-            sample_rate = media.get("audioSampleRate", "unknown") if media else "unknown"
+            title = track.title or "Unknown"
+            artist = track.artist or "Unknown Artist"
+            media = track.first_media
+            bitrate = media.bitrate if media and media.bitrate else "unknown"
+            sample_rate = media.audio_sample_rate if media and media.audio_sample_rate else "unknown"
             logger.info(
                 "%s high-bitrate track detected: '%s' by %s (%s kbps, %s Hz)",
                 self.dlna.name,
@@ -981,7 +983,7 @@ class PlexDlnaAdapter:
 
         if self.shuffle > 0 and await queue.allow_shuffle():
             if math.isinf(total_count):
-                await queue.get_info()
+                await queue.ensure_loaded()
                 available_count = await queue.available_count()
                 if available_count <= 0:
                     await self.stop()

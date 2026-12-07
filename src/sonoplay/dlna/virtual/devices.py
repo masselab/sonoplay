@@ -25,6 +25,8 @@ from sonoplay.dlna.volume import (
 from sonoplay.dlna.xml import extract_value
 from sonoplay.plex import pin_login
 from sonoplay.plex.adapters import PlexDlnaAdapter, adapter_by_device
+from sonoplay.plex.now_playing import NowPlayingTrackDict, now_playing_track
+from sonoplay.plex.now_playing import artwork_urls as track_artwork_urls
 from sonoplay.settings import settings
 from sonoplay.settings.datastore import DeviceStatus
 
@@ -44,20 +46,6 @@ class MemberDetailDict(TypedDict):
     play_duration_ms: int
     current_session_ms: int
     capabilities_hash: str | None
-
-
-class CurrentTrackSummaryDict(TypedDict):
-    title: str | None
-    artist: str | None
-    album: str | None
-    duration: int | None
-    key: str | None
-    ratingKey: str | None
-    grandparentKey: str | None
-    parentKey: str | None
-    grandparentRatingKey: str | None
-    parentRatingKey: str | None
-    plex_web_url: NotRequired[str]
 
 
 class PlexClientInfoDict(TypedDict):
@@ -85,7 +73,7 @@ class VirtualDeviceSummaryDict(TypedDict):
     play_duration_ms: int
     current_session_ms: int
     elapsed_ms: int
-    current_track: CurrentTrackSummaryDict | None
+    current_track: NowPlayingTrackDict | None
     artwork_urls: list[str]
     plex_client: PlexClientInfoDict | None
     capabilities: CapabilitySnapshotDict
@@ -504,7 +492,7 @@ class VirtualDlnaDevice:
 
         def _duration_from_track() -> str:
             track = adapter.current_track_info
-            return self._format_ms(track.get("duration") if track else None)
+            return self._format_ms(track.duration if track else None)
 
         if override_state:
             track_duration = _duration_from_track()
@@ -682,7 +670,7 @@ class VirtualDlnaDevice:
         details = await self.member_details()
 
         overall_status: list[str] = []
-        current_track: CurrentTrackSummaryDict | None = None
+        current_track: NowPlayingTrackDict | None = None
         artwork_urls: list[str] = []
         plex_client: PlexClientInfoDict | None = None
 
@@ -697,31 +685,8 @@ class VirtualDlnaDevice:
         aggregated_session = virtual_stats_excluding_members_solo_play.get("current_session_ms", 0)
 
         if virtual_adapter.current_track_info and current_track is None:
-            track = virtual_adapter.current_track_info
-            current_track = {
-                "title": track.get("title"),
-                "artist": track.get("grandparentTitle"),
-                "album": track.get("parentTitle"),
-                "duration": track.get("duration"),
-                "key": track.get("key"),
-                "ratingKey": track.get("ratingKey"),
-                "grandparentKey": track.get("grandparentKey"),
-                "parentKey": track.get("parentKey"),
-                "grandparentRatingKey": track.get("grandparentRatingKey"),
-                "parentRatingKey": track.get("parentRatingKey"),
-            }
-            plex_lib = virtual_adapter.plex_lib
-            if plex_lib and plex_lib.protocol and plex_lib.address:
-                track_key = track.get("key")
-                if track_key and plex_lib.machine_id:
-                    current_track["plex_web_url"] = (
-                        f"{plex_lib.protocol}://{plex_lib.address}:{plex_lib.port}/web/index.html#!/server/"
-                        f"{plex_lib.machine_id}/details?key={track_key}"
-                    )
-                for attr in ["thumb", "art", "grandparentThumb", "parentThumb"]:
-                    url = track.get(attr)
-                    if url:
-                        artwork_urls.append(plex_lib.build_url(url, token=True))
+            current_track = now_playing_track(virtual_adapter.current_track_info, virtual_adapter.plex_lib)
+            artwork_urls.extend(track_artwork_urls(virtual_adapter.current_track_info, virtual_adapter.plex_lib))
         if plex_client is None and virtual_adapter.plex_lib and virtual_adapter.plex_lib.address:
             plex_client = PlexClientInfoDict(
                 protocol=virtual_adapter.plex_lib.protocol,

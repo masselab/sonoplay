@@ -22,6 +22,8 @@ from sonoplay.dlna.virtual.registry import (
 )
 from sonoplay.plex import pin_login
 from sonoplay.plex.adapters import adapter_by_device
+from sonoplay.plex.now_playing import NowPlayingTrackDict, now_playing_track
+from sonoplay.plex.now_playing import artwork_urls as track_artwork_urls
 from sonoplay.plex.subscribe import sub_man
 from sonoplay.settings import settings
 from sonoplay.version import VERSION
@@ -29,7 +31,6 @@ from sonoplay.web.lifecycle import apply_stored_audio_settings, guess_host_ip, u
 from sonoplay.web.schemas import (
     ApiDeviceEntryDict,
     ApiDevicesResponseDict,
-    ApiTrackInfoDict,
     AudioPresetsDict,
     AudioSettingsResponseDict,
     AudioSettingsUpdate,
@@ -260,7 +261,7 @@ async def api_devices(request: Request) -> ApiDevicesResponseDict:
         adapter = await adapter_by_device(d)
         stats = adapter.stats_snapshot()
 
-        current_track: ApiTrackInfoDict | None = None
+        current_track: NowPlayingTrackDict | None = None
         artwork_urls: list[str] = []
         plex_client: PlexClientInfoDict | None = None
 
@@ -273,32 +274,8 @@ async def api_devices(request: Request) -> ApiDevicesResponseDict:
             }
 
         if adapter.current_track_info:
-            track = adapter.current_track_info
-            current_track = {
-                "title": track.get("title"),
-                "artist": track.get("grandparentTitle"),
-                "album": track.get("parentTitle"),
-                "duration": track.get("duration"),
-                "key": track.get("key"),
-                "ratingKey": track.get("ratingKey"),
-                "grandparentKey": track.get("grandparentKey"),
-                "parentKey": track.get("parentKey"),
-                "grandparentRatingKey": track.get("grandparentRatingKey"),
-                "parentRatingKey": track.get("parentRatingKey"),
-            }
-
-            plex_lib = adapter.plex_lib
-            if plex_lib and plex_lib.protocol and plex_lib.address:
-                track_key = track.get("key")
-                if track_key and plex_lib.machine_id:
-                    current_track["plex_web_url"] = (
-                        f"{plex_lib.protocol}://{plex_lib.address}:{plex_lib.port}/web/index.html#!/server/{plex_lib.machine_id}/details?key={track_key}"
-                    )
-
-                for attr in ["thumb", "art", "grandparentThumb", "parentThumb"]:
-                    artwork_path = track.get(attr)
-                    if artwork_path:
-                        artwork_urls.append(plex_lib.build_url(artwork_path, token=True))
+            current_track = now_playing_track(adapter.current_track_info, adapter.plex_lib)
+            artwork_urls = track_artwork_urls(adapter.current_track_info, adapter.plex_lib)
 
         device_data: ApiDeviceEntryDict = {
             "uuid": d.uuid,

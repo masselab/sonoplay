@@ -1,10 +1,11 @@
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 import xml.etree.ElementTree as ET
 
-from dotmap import DotMap
 import pytest
 
+from sonoplay.plex.models import PlexTrack
 import sonoplay.plex.play_queue as play_queue_mod
 from sonoplay.plex.play_queue import PlayQueue
 
@@ -37,6 +38,7 @@ def _make_plex_lib(protocol="http", address="192.168.1.50", port="32400", token=
 
 def _track(**overrides):
     data = {
+        "key": "/library/metadata/999",
         "ratingKey": "999",
         "title": "My Song",
         "grandparentTitle": "My Artist",
@@ -45,7 +47,7 @@ def _track(**overrides):
         "Media": [{"container": "flac", "Part": [{"container": "flac", "key": "/x"}]}],
     }
     data.update(overrides)
-    return DotMap(data)
+    return PlexTrack.model_validate_json(json.dumps(data))
 
 
 def test_metadata_for_direct_play_track_uses_container_mime_type():

@@ -36,7 +36,7 @@ import weakref
 from dotmap import DotMap
 from starlette.datastructures import QueryParams
 
-from sonoplay.core.http import g
+from sonoplay.core.http import http_session
 from sonoplay.core.tasks import spawn
 from sonoplay.dlna.device_events import announce_device_disconnected
 from sonoplay.dlna.quirks import get_device_quirks
@@ -1104,7 +1104,7 @@ class PlexDlnaAdapter:
         conn = [("Connection[][uri]", f"http://{settings.host_ip}:{settings.http_port}")]
         if settings.extra_connection_host:
             conn.append(("Connection[][uri]", f"http://{settings.extra_connection_host}:{settings.http_port}"))
-        await g.http.put(
+        await http_session().put(
             f"https://plex.tv/devices/{self.dlna.uuid}?X-Plex-Token={self.plex_bind_token}",
             data=conn,
             headers=pms_header(self.dlna),

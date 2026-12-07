@@ -3,7 +3,7 @@ import logging
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import Response
 
-from sonoplay.core.http import g
+from sonoplay.core.http import http_session
 from sonoplay.dlna.dlna_device import (
     DlnaDevice,
     devices,
@@ -99,7 +99,7 @@ async def _verify_link_with_plex_tv(
     if not adapter.plex_bind_token:
         return None
     try:
-        async with g.http.get(
+        async with http_session().get(
             f"https://plex.tv/devices/{device.uuid}", headers={"X-Plex-Token": adapter.plex_bind_token}
         ) as response:
             if response.status == 200:

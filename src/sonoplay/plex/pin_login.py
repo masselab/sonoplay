@@ -5,7 +5,7 @@ from typing import TypedDict
 
 import aiohttp
 
-from sonoplay.core.http import g
+from sonoplay.core.http import http_session
 from sonoplay.dlna.xml import xml2dict
 from sonoplay.plex.headers import PlexDeviceLike, pms_header
 from sonoplay.settings import settings
@@ -84,7 +84,7 @@ async def get_pin(device: PlexDeviceLike) -> tuple[str, str]:
 
     try:
         timeout = aiohttp.ClientTimeout(total=settings.http_timeout_plex_tv)
-        async with g.http.post(PINS, headers=pms_header(device), timeout=timeout) as p:
+        async with http_session().post(PINS, headers=pms_header(device), timeout=timeout) as p:
             p.raise_for_status()
             d = xml2dict(await p.text())
             pin_code = d.pin["@code"]
@@ -114,7 +114,9 @@ def clear_pin_cache(uuid: str) -> None:
 async def check_pin(pin_id: str | int, device: PlexDeviceLike) -> str | None:
     try:
         timeout = aiohttp.ClientTimeout(total=settings.http_timeout_plex_tv)
-        async with g.http.get(CHECKPINS.format(pin_id=pin_id), headers=pms_header(device), timeout=timeout) as p:
+        async with http_session().get(
+            CHECKPINS.format(pin_id=pin_id), headers=pms_header(device), timeout=timeout
+        ) as p:
             if p.status == 404:
                 return None
             p.raise_for_status()

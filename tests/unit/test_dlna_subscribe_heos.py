@@ -5,7 +5,7 @@ import aiohttp
 from dotmap import DotMap
 import pytest
 
-from sonoplay.core.http import g
+from sonoplay.core import http
 from sonoplay.dlna.dlna_device import UPNP_AVT_SERVICE_TYPE, DlnaDevice, DlnaDeviceService
 from sonoplay.dlna.quirks import _quirks_cache
 from sonoplay.settings import settings
@@ -80,7 +80,7 @@ def _isolated_quirks_and_host(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]
 
 def _install_fake_http(monkeypatch: pytest.MonkeyPatch, responses: list[_FakeResponse]) -> _FakeHttp:
     fake_http = _FakeHttp(responses)
-    monkeypatch.setattr(g, "_http", fake_http)
+    monkeypatch.setattr(http, "_session", fake_http)
     return fake_http
 
 

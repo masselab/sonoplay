@@ -63,9 +63,11 @@ def test_wrong_typed_fields_are_dropped_without_losing_the_rest(tmp_path: Path) 
 
     assert settings.get_token_for_uuid("uuid:a") == "secret"
     assert settings.get_device_stats("uuid:a")["play_count"] == 0
+    assert settings.get_device_stats("uuid:a")["play_duration_ms"] == 5
     assert settings.get_token_for_uuid("uuid:b") is None
     assert settings.dlna_name_alias("uuid:b", "HEOS", "10.0.0.7") == "Office"
     assert settings.get_device_stats("uuid:c")["status"] == DeviceStatus.OFFLINE
+    assert settings.get_device_stats("uuid:c")["play_count"] == 1
     assert "uuid:d" not in settings.load_data()
     assert datastore.get_audio_settings()["bitrate_kbps"] == 1500
     assert not list(tmp_path.glob("data.json.corrupt-*"))

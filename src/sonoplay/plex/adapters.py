@@ -711,12 +711,10 @@ class PlexDlnaAdapter:
             self.wait_state_change_events.remove(waiter)
         self._update_stats(changed_state)
 
-    async def wait_for_event(
-        self, fields: frozenset[StateField] = frozenset(), wake_on_elapsed_jump: bool = False
-    ) -> None:
+    async def wait_for_event(self, fields: frozenset[StateField] = frozenset()) -> None:
         self.state.touch_access_time()
         event = asyncio.Event()
-        entry = StateChangeWaiter(event=event, fields=fields, wake_on_elapsed_jump=wake_on_elapsed_jump)
+        entry = StateChangeWaiter(event=event, fields=fields)
         self.wait_state_change_events.append(entry)
         if len(self.wait_state_change_events) > self.MAX_STATE_WAITERS:
             self._release_oldest_state_waiter()

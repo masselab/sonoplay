@@ -12,7 +12,6 @@ from sonoplay.dlna.dlna_device import DlnaDevice
 from sonoplay.dlna.registry import get_device_by_uuid
 from sonoplay.plex.adapters import adapter_by_device
 from sonoplay.plex.headers import timeline_poll_headers
-from sonoplay.plex.state_change import StateField
 from sonoplay.plex.subscribe import TIMELINE_STOPPED, format_timeline_state, sub_man
 from sonoplay.settings import settings
 from sonoplay.web.lifecycle import guess_host_ip
@@ -264,10 +263,7 @@ async def timeline_poll(
         if wait == 1:
             with suppress(TimeoutError):
                 async with asyncio.timeout(settings.plex_notify_interval * 20):
-                    await adapter.wait_for_event(
-                        fields=frozenset({StateField.STATE, StateField.VOLUME, StateField.CURRENT_URI}),
-                        wake_on_elapsed_jump=True,
-                    )
+                    await adapter.wait_for_event()
         max_poll_wait_iterations = 5
         poll_iterations = 0
         msg = await sub_man.msg_for_device(device)

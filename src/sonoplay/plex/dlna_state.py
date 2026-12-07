@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Awaitable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 import logging
@@ -10,7 +11,7 @@ from dotmap import DotMap
 
 from sonoplay.dlna.transport_state import TransportState
 from sonoplay.dlna.volume import convert_volume
-from sonoplay.dlna.xml import extract_value, parse_timedelta
+from sonoplay.dlna.xml import parse_timedelta
 from sonoplay.settings import settings
 
 if TYPE_CHECKING:
@@ -227,93 +228,68 @@ class DlnaState:
             f"{self.muted} {self.current_track_duration} {self.current_uri}"
         )
 
+    async def _poll[T](self, call: Awaitable[T | None] | None) -> T | None:
+        if call is None:
+            return None
+        try:
+            return await call
+        except Exception as e:
+            if __debug__:
+                logger.debug("dlna %s state loop error: %s", self.dlna.name, str(e))
+            return None
+
     async def check(self, client: aiohttp.ClientSession, check_count: int = 0) -> None:
         position_check_count = 1
         volume_check_count = 12
         state_check_count = 10
         muted_check_count = 51
-        checks = []
-        results = []
-        position_info = DotMap()
-        state = DotMap()
-        volume = DotMap()
-        muted = DotMap()
-        if check_count % position_check_count == 0 or self.check_all_next_loop:
-            checks.append(self.dlna.GetPositionInfo(client=client))
-            results.append(position_info)
+        check_all = self.check_all_next_loop
         operation_id = self.adapter._active_operation_id
-        if (
+        wants_position = check_count % position_check_count == 0 or check_all
+        wants_transport = (
             check_count % state_check_count == 0
-            or operation_id
+            or bool(operation_id)
             or self.state == TransportState.TRANSITIONING
-            or self.check_all_next_loop
-        ):
-            checks.append(self.dlna.GetTransportInfo(client=client))
-            results.append(state)
-        if check_count % volume_check_count == 0 or self.check_all_next_loop:
-            checks.append(self.dlna.GetVolume(client=client))
-            results.append(volume)
-        if check_count % muted_check_count == 0:
-            checks.append(self.dlna.GetMute(client=client))
-            results.append(muted)
-        if self.check_all_next_loop:
+            or check_all
+        )
+        wants_volume = check_count % volume_check_count == 0 or check_all
+        wants_mute = check_count % muted_check_count == 0
+        if check_all:
             self.check_all_next_loop = False
-        replies_keeping_others_when_one_fails = await asyncio.gather(*checks, return_exceptions=True)
-        for idx, r in enumerate(replies_keeping_others_when_one_fails):
-            if isinstance(r, BaseException):
-                if __debug__:
-                    logger.debug("dlna %s state loop error: %s", self.dlna.name, str(r))
-                continue
-            results[idx].result = r
+        position, transport, device_volume, muted = await asyncio.gather(
+            self._poll(self.dlna.get_position_info(client=client) if wants_position else None),
+            self._poll(self.dlna.get_transport_info(client=client) if wants_transport else None),
+            self._poll(self.dlna.get_volume(client=client) if wants_volume else None),
+            self._poll(self.dlna.get_mute(client=client) if wants_mute else None),
+        )
         self.begin_change_session()
         polled_uri = None
         polled_state = None
-        if position_info and position_info.result:
-            position_info = position_info.result
-            polled_uri = position_info.TrackURI
-            self.elapsed = int(parse_timedelta(position_info.RelTime).total_seconds() * 1000)
-            self.current_uri = position_info.TrackURI
-            self.current_track_duration = int(parse_timedelta(position_info.TrackDuration).total_seconds() * 1000)
+        if position is not None:
+            polled_uri = position.track_uri
+            self.elapsed = int(position.elapsed.total_seconds() * 1000)
+            self.current_uri = position.track_uri
+            self.current_track_duration = int(position.track_duration.total_seconds() * 1000)
             if (
-                not state
+                transport is None
                 and not self._changed_state
                 and self.state in (TransportState.TRANSITIONING, TransportState.PLAYING)
             ):
                 if __debug__:
                     logger.debug("dlna %s no elapsed change? retry state", self.dlna.name)
-                try:
-                    state.result = await self.dlna.GetTransportInfo(client=client)
-                except Exception:
-                    logger.exception("Unexpected error retrying GetTransportInfo")
-        if state and state.result:
-            state = state.result
-            polled_state = state.CurrentTransportState
-            if isinstance(polled_state, str) and polled_state:
-                self.state = polled_state
-        if volume and volume.result:
-            volume_info = volume.result
-            volume_value = extract_value(volume_info.get("CurrentVolume"))
-            if isinstance(volume_value, (int, float, str)):
-                try:
-                    parsed_volume = int(volume_value)
-                except (TypeError, ValueError):
-                    parsed_volume = self.dlna.volume_min
-            else:
-                parsed_volume = self.dlna.volume_min
-            self.volume = convert_volume(parsed_volume, self.dlna.volume_max, self.dlna.volume_min, 100, 0, 1)
-        if muted and muted.result:
-            muted_info = muted.result
-            muted_value = extract_value(muted_info.get("CurrentMute"))
-            if isinstance(muted_value, str):
-                muted_value = muted_value.lower() in ("1", "true", "yes")
-            self.muted = bool(muted_value)
+                transport = await self._poll(self.dlna.get_transport_info(client=client))
+        if transport is not None and transport.state:
+            polled_state = transport.state
+            self.state = transport.state
+        if device_volume is not None:
+            self.volume = convert_volume(device_volume, self.dlna.volume_max, self.dlna.volume_min, 100, 0, 1)
+        if muted is not None:
+            self.muted = muted
         changed_state = self.end_change_session()
         if self.state_change_callback and changed_state is not None:
             same_operation_still_active = bool(operation_id) and operation_id == self.adapter._active_operation_id
-            poll_saw_full_transport = bool(polled_uri) and bool(polled_state)
-            if same_operation_still_active and poll_saw_full_transport:
-                polled_transport_beyond_delta = (polled_uri, polled_state)
-                self.state_change_callback(changed_state, polled_transport=polled_transport_beyond_delta)
+            if same_operation_still_active and polled_uri and polled_state:
+                self.state_change_callback(changed_state, polled_transport=(polled_uri, polled_state))
             elif changed_state:
                 self.state_change_callback(changed_state)
 

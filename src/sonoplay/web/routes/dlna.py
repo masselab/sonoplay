@@ -1,7 +1,8 @@
 from fastapi import APIRouter, Request
 
 from sonoplay.dlna.registry import get_device_by_uuid
-from sonoplay.dlna.xml import xml2dict
+from sonoplay.dlna.renderer_replies import TransportChangeEvent
+from sonoplay.dlna.xml import parse_xml
 from sonoplay.plex.adapters import adapter_by_device
 from sonoplay.web.validation import require_valid_uuid
 
@@ -16,8 +17,7 @@ async def dlna_subscribe(request: Request, uuid: str) -> str:
         return ""
     adapter = await adapter_by_device(device)
     b = await request.body()
-    info = xml2dict(b)
-    prop = info.propertyset.property if info.propertyset else None
-    if isinstance(prop, dict) and prop.get("LastChange"):
-        adapter.update_state(info)
+    event = TransportChangeEvent.from_notify(parse_xml(b))
+    if event is not None:
+        adapter.update_state(event)
     return ""

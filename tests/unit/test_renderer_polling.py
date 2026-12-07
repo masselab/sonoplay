@@ -1,10 +1,12 @@
 import asyncio
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from dotmap import DotMap
 import pytest
 
+from sonoplay.dlna.renderer_replies import PositionInfo, TransportInfo
 from sonoplay.plex.adapters import PlexDlnaAdapter
 from sonoplay.plex.dlna_state import DlnaState
 
@@ -19,7 +21,7 @@ async def test_track_switch_settles_when_renderer_continues_playing(
 ) -> None:
     old_uri = "http://pms.example/old"
     new_uri = "http://pms.example/new"
-    renderer = SimpleNamespace(name="renderer", GetPositionInfo=AsyncMock(), GetTransportInfo=AsyncMock())
+    renderer = SimpleNamespace(name="renderer", get_position_info=AsyncMock(), get_transport_info=AsyncMock())
     adapter = uninitialized_adapter
     adapter.dlna = renderer
     adapter.loop = asyncio.get_running_loop()
@@ -30,12 +32,16 @@ async def test_track_switch_settles_when_renderer_continues_playing(
     adapter._start_transport_operation(new_uri)
     adapter.state.state = "TRANSITIONING"
 
-    renderer.GetTransportInfo.return_value = DotMap(CurrentTransportState="PLAYING")
-    renderer.GetPositionInfo.return_value = DotMap(TrackURI=old_uri, RelTime="00:00:01", TrackDuration="00:03:00")
+    renderer.get_transport_info.return_value = TransportInfo(state="PLAYING")
+    renderer.get_position_info.return_value = PositionInfo(
+        track_uri=old_uri, elapsed=timedelta(seconds=1), track_duration=timedelta(minutes=3)
+    )
     await adapter.state.check(None, check_count=10)
     assert not adapter._active_operation_state_ready
 
-    renderer.GetPositionInfo.return_value.TrackURI = new_uri
+    renderer.get_position_info.return_value = PositionInfo(
+        track_uri=new_uri, elapsed=timedelta(seconds=1), track_duration=timedelta(minutes=3)
+    )
     await adapter.state.check(None, check_count=11)
     assert adapter._active_operation_state_confirmed
     assert adapter._active_operation_event.is_set()

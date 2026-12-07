@@ -8,6 +8,7 @@ import aiohttp
 from dotmap import DotMap
 import pytest
 
+from sonoplay.dlna.renderer_replies import PositionInfo, TransportInfo
 from sonoplay.plex.adapters import PlexDlnaAdapter, adapters
 from sonoplay.plex.dlna_state import DlnaState
 from sonoplay.plex.subscribe import TIMELINE_STOPPED, SubscribeManager
@@ -305,20 +306,19 @@ async def test_dlna_state_check_ignores_empty_state_and_callback_runs_on_adapter
     dlna_state = adapter.state
     dlna_state.begin_change_session = MagicMock()
     dlna_state.end_change_session = MagicMock(return_value=None)
-    dlna_state.dlna.GetPositionInfo = AsyncMock(
-        return_value=SimpleNamespace(
-            TrackURI="http://example.com/track.flac",
-            RelTime="0:00:05",
-            TrackDuration="0:03:00",
+    dlna_state.dlna.get_position_info = AsyncMock(
+        return_value=PositionInfo(
+            track_uri="http://example.com/track.flac",
+            elapsed=timedelta(seconds=5),
+            track_duration=timedelta(minutes=3),
         )
     )
-    dlna_state.dlna.GetTransportInfo = AsyncMock(return_value=DotMap(CurrentTransportState=""))
-    dlna_state.dlna.GetVolume = AsyncMock(return_value=DotMap(CurrentVolume="50"))
-    dlna_state.dlna.GetMute = AsyncMock(return_value=DotMap(CurrentMute="0"))
+    dlna_state.dlna.get_transport_info = AsyncMock(return_value=TransportInfo(state=None))
+    dlna_state.dlna.get_volume = AsyncMock(return_value=50)
+    dlna_state.dlna.get_mute = AsyncMock(return_value=False)
 
-    with patch("sonoplay.plex.dlna_state.DotMap", lambda: SimpleNamespace(result=None)):
-        async with aiohttp.ClientSession() as client:
-            await dlna_state.check(client, check_count=0)
+    async with aiohttp.ClientSession() as client:
+        await dlna_state.check(client, check_count=0)
 
     assert dlna_state.state == "PLAYING"
 

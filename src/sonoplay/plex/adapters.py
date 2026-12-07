@@ -40,6 +40,7 @@ from sonoplay.core.http import http_session
 from sonoplay.core.tasks import spawn
 from sonoplay.dlna.device_events import announce_device_disconnected
 from sonoplay.dlna.quirks import get_device_quirks
+from sonoplay.dlna.renderer_replies import TransportChangeEvent
 from sonoplay.dlna.transport_state import TransportState
 from sonoplay.dlna.volume import convert_volume
 from sonoplay.dlna.xml import XmlValue, extract_value
@@ -893,10 +894,10 @@ class PlexDlnaAdapter:
         else:
             self.state.update(uri=url)
         logger.debug("%s SetAVTransportURI: %s", self.dlna.name, url)
-        await self.dlna.SetAVTransportURI({"CurrentURI": url, "CurrentURIMetaData": metadata})
+        await self.dlna.set_av_transport_uri(url, metadata)
         if offset != 0:
             self.state.update(position=str(timedelta(milliseconds=offset)))
-            await self.dlna.Seek(str(timedelta(milliseconds=offset)))
+            await self.dlna.seek(str(timedelta(milliseconds=offset)))
         else:
             self.state.update(position="0")
         if paused:
@@ -928,7 +929,7 @@ class PlexDlnaAdapter:
             e["event"].set()
 
     async def play(self) -> None:
-        await self.dlna.Play()
+        await self.dlna.play()
         self.state.check_all_next_loop = True
 
     async def stop(self, *, force: bool = False) -> None:
@@ -952,7 +953,7 @@ class PlexDlnaAdapter:
         self.current_track_info = None
         if force:
             self.queue = None
-        await self.dlna.Stop()
+        await self.dlna.stop()
         self.state.check_all_next_loop = True
 
     def _abort_transport_operation_instead_of_waiting_for_its_retries(self) -> None:
@@ -963,7 +964,7 @@ class PlexDlnaAdapter:
 
     async def pause(self) -> None:
         if self.state.state == TransportState.PLAYING:
-            await self.dlna.Pause()
+            await self.dlna.pause()
         self.state.update(state=TransportState.PAUSED_PLAYBACK)
         self.state.check_all_next_loop = True
 
@@ -1036,7 +1037,7 @@ class PlexDlnaAdapter:
 
     async def seek(self, offset: int) -> None:
         self.state.update(position=str(timedelta(milliseconds=offset)))
-        await self.dlna.Seek(str(timedelta(milliseconds=offset)))
+        await self.dlna.seek(str(timedelta(milliseconds=offset)))
         self.state.check_all_next_loop = True
 
     _REQUESTED_VOLUME_GRACE = 5.0
@@ -1068,7 +1069,7 @@ class PlexDlnaAdapter:
             try:
                 while self._pending_volume is not None:
                     target, self._pending_volume = self._pending_volume, None
-                    await self.dlna.SetVolume(target)
+                    await self.dlna.set_volume(target)
             except BaseException:
                 self._pending_volume = None
                 self._requested_volume = None
@@ -1112,23 +1113,11 @@ class PlexDlnaAdapter:
             headers=pms_header(self.dlna),
         )
 
-    def update_state(self, info: DotMap) -> None:
-        if info.propertyset:
-            info = info.propertyset.property.LastChange.Event.InstanceID
-        else:
-            return
-        state = info.TransportState["@val"]
-        uri = info.AVTransportURI["@val"]
-        pos = info.RelativeTimePosition["@val"]
-        if not state and not uri and not pos:
+    def update_state(self, event: TransportChangeEvent) -> None:
+        if event.is_empty:
             logger.debug("ignoring notice no info")
             return
-        if not state:
-            state = ""
-        if not uri:
-            uri = ""
-        if not pos:
-            pos = ""
+        state, uri, pos = event.state, event.uri, event.position
         if __debug__:
             logger.debug("%s update state from sub %s %s %s", self.dlna.name, state, uri, pos)
         if state in (TransportState.PLAYING, TransportState.TRANSITIONING, TransportState.PAUSED_PLAYBACK):

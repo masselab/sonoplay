@@ -1,13 +1,14 @@
 import asyncio
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable
+from datetime import timedelta
 import logging
-from typing import NotRequired, TypedDict
+from typing import TypedDict
 
 import aiohttp
-from dotmap import DotMap
 
-from sonoplay.dlna.dlna_device import ActionFieldValue, DlnaDevice
+from sonoplay.dlna.dlna_device import DlnaDevice
 from sonoplay.dlna.dlna_device import devices as physical_devices
+from sonoplay.dlna.renderer_replies import PositionInfo, TransportInfo
 from sonoplay.dlna.transport_state import TransportState
 from sonoplay.dlna.virtual.store import (
     CapabilitySnapshotDict,
@@ -22,7 +23,6 @@ from sonoplay.dlna.volume import (
     map_device_to_group_volume,
     map_volume_to_device,
 )
-from sonoplay.dlna.xml import extract_value
 from sonoplay.plex import pin_login
 from sonoplay.plex.adapters import PlexDlnaAdapter, adapter_by_device
 from sonoplay.plex.now_playing import NowPlayingTrackDict, now_playing_track
@@ -77,11 +77,6 @@ class VirtualDeviceSummaryDict(TypedDict):
     artwork_urls: list[str]
     plex_client: PlexClientInfoDict | None
     capabilities: CapabilitySnapshotDict
-
-
-class SetAVTransportURIPayload(TypedDict):
-    CurrentURI: str
-    CurrentURIMetaData: NotRequired[str]
 
 
 class VirtualDlnaDevice:
@@ -175,21 +170,11 @@ class VirtualDlnaDevice:
     def _filter_active_devices(self, devices: Iterable["DlnaDevice"]) -> list["DlnaDevice"]:
         return [device for device in devices if not self._is_member_suspended(device.uuid)]
 
-    def _summarize_result(self, result: DotMap | str | int | float | bool | None) -> str:
-        if isinstance(result, DotMap):
-            keys = list(result.keys())[:5]
-            return f"DotMap keys={keys}"
-        if isinstance(result, (str, int, float, bool)):
-            return f"{type(result).__name__} value={result!r}"
-        if result is None:
-            return "None"
-        return f"{type(result).__name__}"
-
-    async def _fan_out[T: DotMap | str | int | float | bool | None](
+    async def _fan_out(
         self,
         method_name: str,
-        call: Callable[["DlnaDevice"], Awaitable[T]],
-    ) -> T | None:
+        call: Callable[["DlnaDevice"], Awaitable[None]],
+    ) -> None:
         resolved, _ = await self._resolve_members()
         if not resolved:
             raise RuntimeError("Virtual device has no available members online")
@@ -210,22 +195,18 @@ class VirtualDlnaDevice:
                 logger.info(
                     "virtual group %s: no active members available for %s; skipping command", self.name, method_name
                 )
-                return None
+                return
 
         member_adapters = []
         for device in active_devices:
             member_adapters.append(await adapter_by_device(device))
         self._ensure_control(member_adapters)
 
-        async def call_member_with_logging(device: "DlnaDevice") -> T:
+        async def call_member_with_logging(device: "DlnaDevice") -> None:
             logger.debug("virtual group %s: %s start for member %s", self.name, method_name, device.name)
             try:
-                result = await call(device)
-                summary = self._summarize_result(result)
-                logger.debug(
-                    "virtual group %s: %s success for member %s -> %s", self.name, method_name, device.name, summary
-                )
-                return result
+                await call(device)
+                logger.debug("virtual group %s: %s success for member %s", self.name, method_name, device.name)
             except Exception as exc:
                 logger.warning(
                     "virtual group %s: %s error for member %s: %s %s",
@@ -239,17 +220,17 @@ class VirtualDlnaDevice:
 
         tasks = [call_member_with_logging(device) for device in active_devices]
         results = await asyncio.gather(*tasks, return_exceptions=True)
-        return _first_success_or_raise_last_exception(results)
+        _first_success_or_raise_last_exception(results)
 
-    async def _aggregate_first(
+    async def _aggregate_first[T](
         self,
-        call: Callable[["DlnaDevice"], Awaitable[DotMap | None]],
-    ) -> DotMap | None:
+        call: Callable[["DlnaDevice"], Awaitable[T | None]],
+    ) -> T | None:
         resolved, _ = await self._resolve_members()
         for device in resolved:
             try:
                 result = await call(device)
-                if isinstance(result, DotMap):
+                if result is not None:
                     return result
             except Exception:
                 continue
@@ -258,12 +239,7 @@ class VirtualDlnaDevice:
     async def handle_member_stop_request(self, adapter: "PlexDlnaAdapter") -> None:
         logger.debug("virtual group %s: ignoring stop request routed from member %s", self.name, adapter.dlna.name)
 
-    async def SetAVTransportURI(
-        self,
-        data: SetAVTransportURIPayload | Mapping[str, ActionFieldValue] | str,
-        client: aiohttp.ClientSession | None = None,
-    ) -> DotMap | None:
-        uri, metadata = self._uri_and_metadata_from_dict_or_legacy_bare_uri(data)
+    async def set_av_transport_uri(self, uri: str, metadata: str, client: aiohttp.ClientSession | None = None) -> None:
         if not uri:
             raise ValueError("SetAVTransportURI requires a non-empty CurrentURI")
 
@@ -277,30 +253,15 @@ class VirtualDlnaDevice:
         try:
             self._group_session_active = True
             self._active_target_uri = uri
-            return await self._fan_out(
+            await self._fan_out(
                 "SetAVTransportURI",
-                lambda device: device.SetAVTransportURI(
-                    {"CurrentURI": uri, "CurrentURIMetaData": metadata},
-                    client=client,
-                ),
+                lambda device: device.set_av_transport_uri(uri, metadata, client=client),
             )
         except Exception:
             self._group_session_active = False
             self._active_target_uri = None
             self._release_all_control()
             raise
-
-    @staticmethod
-    def _uri_and_metadata_from_dict_or_legacy_bare_uri(
-        data: SetAVTransportURIPayload | Mapping[str, ActionFieldValue] | str,
-    ) -> tuple[str | None, str]:
-        if isinstance(data, Mapping):
-            raw_uri = data.get("CurrentURI")
-            uri = str(raw_uri) if raw_uri is not None else None
-            raw_meta = data.get("CurrentURIMetaData", "")
-            metadata = str(raw_meta) if raw_meta is not None else ""
-            return uri, metadata
-        return data, ""
 
     @staticmethod
     def _is_playing_solo(adapter: "PlexDlnaAdapter") -> bool:
@@ -332,30 +293,30 @@ class VirtualDlnaDevice:
                 )
             await asyncio.sleep(SOLO_STOP_SETTLE_SECONDS)
 
-    async def Play(self, client: aiohttp.ClientSession | None = None) -> DotMap | None:
+    async def play(self, client: aiohttp.ClientSession | None = None) -> None:
         self._group_session_active = True
-        return await self._fan_out("Play", lambda device: device.Play(client=client))
+        await self._fan_out("Play", lambda device: device.play(client=client))
 
-    async def Stop(self, client: aiohttp.ClientSession | None = None) -> DotMap | None:
+    async def stop(self, client: aiohttp.ClientSession | None = None) -> None:
         self._group_session_active = False
         self._active_target_uri = None
         try:
-            return await self._fan_out("Stop", lambda device: device.Stop(client=client))
+            await self._fan_out("Stop", lambda device: device.stop(client=client))
         finally:
             self._release_all_control()
 
-    async def Pause(self, client: aiohttp.ClientSession | None = None) -> DotMap | None:
-        return await self._fan_out("Pause", lambda device: device.Pause(client=client))
+    async def pause(self, client: aiohttp.ClientSession | None = None) -> None:
+        await self._fan_out("Pause", lambda device: device.pause(client=client))
 
-    async def Seek(self, position: str, client: aiohttp.ClientSession | None = None) -> DotMap | None:
-        return await self._fan_out("Seek", lambda device: device.Seek(position, client=client))
+    async def seek(self, target: str, client: aiohttp.ClientSession | None = None) -> None:
+        await self._fan_out("Seek", lambda device: device.seek(target, client=client))
 
-    async def SetVolume(self, volume_value: int, client: aiohttp.ClientSession | None = None) -> bool:
+    async def set_volume(self, volume: int, client: aiohttp.ClientSession | None = None) -> None:
         resolved, _ = await self._resolve_members()
         active_devices = self._filter_active_devices(resolved)
         if not active_devices:
             logger.info("virtual group %s: no active members available for SetVolume; skipping command", self.name)
-            return True
+            return
 
         member_adapters = []
         for device in active_devices:
@@ -364,13 +325,12 @@ class VirtualDlnaDevice:
 
         coros = []
         for device in active_devices:
-            device_volume = self._device_volume_for_group_volume(device, volume_value)
-            coros.append(device.SetVolume(device_volume, client=client))
+            device_volume = self._device_volume_for_group_volume(device, volume)
+            coros.append(device.set_volume(device_volume, client=client))
         results = await asyncio.gather(*coros, return_exceptions=True)
         for result in results:
             if isinstance(result, Exception):
                 raise result
-        return True
 
     def _device_volume_for_group_volume(self, device: "DlnaDevice", volume_value: int) -> int:
         heterogeneous_member_has_stored_capabilities = self.is_heterogeneous and device.uuid in self.member_capabilities
@@ -396,63 +356,44 @@ class VirtualDlnaDevice:
             return map_device_to_group_volume(device_volume, caps["volume_min"], caps["volume_max"])
         return map_device_to_group_volume(device_volume, device.volume_min, device.volume_max)
 
-    async def GetVolume(self, client: aiohttp.ClientSession | None = None) -> DotMap:
+    async def get_volume(self, client: aiohttp.ClientSession | None = None) -> int | None:
         resolved, _ = await self._resolve_members()
         active_devices = self._filter_active_devices(resolved)
-        if not active_devices:
-            return DotMap(CurrentVolume=0)
         volumes = []
         for device in active_devices:
             try:
-                info = await device.GetVolume(client=client)
-                if info is not None:
-                    raw_vol = extract_value(info.get("CurrentVolume", 0), 0)
-                    if isinstance(raw_vol, (int, float, str)):
-                        volumes.append(self._group_volume_for_device_volume(device, int(raw_vol)))
+                device_volume = await device.get_volume(client=client)
             except Exception:
                 continue
+            if device_volume is not None:
+                volumes.append(self._group_volume_for_device_volume(device, device_volume))
         if not volumes:
-            return DotMap(CurrentVolume=0)
-        avg = sum(volumes) // len(volumes)
-        return DotMap(CurrentVolume=avg)
+            return 0
+        return sum(volumes) // len(volumes)
 
-    async def GetMute(self, client: aiohttp.ClientSession | None = None) -> DotMap:
+    async def get_mute(self, client: aiohttp.ClientSession | None = None) -> bool | None:
         resolved, _ = await self._resolve_members()
-        active_devices = self._filter_active_devices(resolved)
-        if not active_devices:
-            return DotMap(CurrentMute=False)
         any_muted = False
-        for device in active_devices:
+        for device in self._filter_active_devices(resolved):
             try:
-                info = await device.GetMute(client=client)
-                if info is None:
-                    continue
-                muted_val = extract_value(info.get("CurrentMute", False), False)
-                if isinstance(muted_val, str):
-                    muted_val = muted_val.lower() in {"1", "true", "yes"}
-                any_muted = any_muted or bool(muted_val)
+                any_muted = any_muted or bool(await device.get_mute(client=client))
             except Exception:
                 continue
-        return DotMap(CurrentMute=any_muted)
+        return any_muted
 
     @property
     def _must_hide_members_solo_playback_from_group_stats(self) -> bool:
         return not self._group_session_active
 
-    async def GetTransportInfo(self, client: aiohttp.ClientSession | None = None) -> DotMap:
+    async def get_transport_info(self, client: aiohttp.ClientSession | None = None) -> TransportInfo | None:
         if self._must_hide_members_solo_playback_from_group_stats:
-            return DotMap(CurrentTransportState=TransportState.STOPPED)
+            return TransportInfo(state=TransportState.STOPPED)
 
         adapter = await adapter_by_device(self)
         override_before_polling_members = adapter.transport_operation().override
         expected_uri = self._active_target_uri
-        info = await self._aggregate_first(lambda device: device.GetTransportInfo(client=client))
-
-        state_val: str | None = None
-        if info is not None:
-            raw_state = extract_value(info.get("CurrentTransportState"), None)
-            if raw_state is not None:
-                state_val = str(raw_state).upper()
+        info = await self._aggregate_first(lambda device: device.get_transport_info(client=client))
+        state_val = info.state.upper() if info is not None and info.state else None
 
         member_state = await self._summarize_member_state(expected_uri)
         state_val = self._prioritize_state(state_val, member_state)
@@ -472,15 +413,11 @@ class VirtualDlnaDevice:
         if operation.target_paused:
             state_val = TransportState.PAUSED_PLAYBACK if operation.state_confirmed else TransportState.TRANSITIONING
 
-        if info is None:
-            info = DotMap()
+        return TransportInfo(state=state_val)
 
-        info.CurrentTransportState = state_val
-        return info
-
-    async def GetPositionInfo(self, client: aiohttp.ClientSession | None = None) -> DotMap:
+    async def get_position_info(self, client: aiohttp.ClientSession | None = None) -> PositionInfo | None:
         if self._must_hide_members_solo_playback_from_group_stats:
-            return DotMap(RelTime="00:00:00", TrackDuration="00:00:00", TrackURI="")
+            return PositionInfo(track_uri="", elapsed=timedelta(0), track_duration=timedelta(0))
 
         adapter = await adapter_by_device(self)
         override_state = adapter.transport_operation().override
@@ -490,35 +427,21 @@ class VirtualDlnaDevice:
         else:
             current_uri = self._active_target_uri
 
-        def _duration_from_track() -> str:
-            track = adapter.current_track_info
-            return self._format_ms(track.duration if track else None)
+        track = adapter.current_track_info
+        track_duration = timedelta(milliseconds=track.duration) if track and track.duration else timedelta(0)
 
         if override_state:
-            track_duration = _duration_from_track()
-            return DotMap(
-                RelTime="00:00:00",
-                TrackDuration=track_duration,
-                TrackURI=current_uri or "",
-            )
+            return PositionInfo(track_uri=current_uri or "", elapsed=timedelta(0), track_duration=track_duration)
 
-        info = await self._aggregate_first(lambda device: device.GetPositionInfo(client=client))
+        info = await self._aggregate_first(lambda device: device.get_position_info(client=client))
         if info is None:
-            return DotMap(
-                RelTime="00:00:00",
-                TrackDuration=_duration_from_track(),
-                TrackURI=current_uri or "",
-            )
+            return PositionInfo(track_uri=current_uri or "", elapsed=timedelta(0), track_duration=track_duration)
 
-        if current_uri:
-            reported_uri = extract_value(info.get("TrackURI"), "")
-            if reported_uri != current_uri:
-                info.TrackURI = current_uri
-
-        if not info.get("TrackDuration"):
-            info.TrackDuration = _duration_from_track()
-
-        return info
+        return PositionInfo(
+            track_uri=current_uri or info.track_uri,
+            elapsed=info.elapsed,
+            track_duration=info.track_duration or track_duration,
+        )
 
     @staticmethod
     def _state_priority(state: str | None) -> int:
@@ -572,15 +495,6 @@ class VirtualDlnaDevice:
                 best_state = normalized
                 best_score = score
         return best_state
-
-    @staticmethod
-    def _format_ms(duration_ms: int | None) -> str:
-        if not duration_ms or duration_ms <= 0:
-            return "00:00:00"
-        total_seconds = max(0, duration_ms // 1000)
-        hours, remainder = divmod(total_seconds, 3600)
-        minutes, seconds = divmod(remainder, 60)
-        return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
 
     def _capability_snapshot(self) -> CapabilitySnapshotDict:
         return {

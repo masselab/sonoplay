@@ -18,7 +18,7 @@ class _SlowRendererRecordingSetVolume:
         self.in_flight = 0
         self.max_in_flight = 0
 
-    async def SetVolume(self, volume):
+    async def set_volume(self, volume):
         self.calls.append(volume)
         self.in_flight += 1
         self.max_in_flight = max(self.max_in_flight, self.in_flight)
@@ -63,7 +63,7 @@ async def test_failed_set_volume_drops_pending_values(volume_adapter):
         await asyncio.sleep(0.01)
         raise TimeoutError()
 
-    volume_adapter.dlna.SetVolume = failing
+    volume_adapter.dlna.set_volume = failing
     results = await asyncio.gather(*[volume_adapter.set_volume(v) for v in (10, 20)], return_exceptions=True)
     assert isinstance(results[0], asyncio.TimeoutError)
     assert volume_adapter._pending_volume is None

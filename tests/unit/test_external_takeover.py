@@ -29,7 +29,7 @@ def make_adapter(make_fake_dlna: Callable[[str], MagicMock]) -> AdapterFactory:
     ) -> PlexDlnaAdapter:
         adapter = PlexDlnaAdapter.__new__(PlexDlnaAdapter)
         adapter.dlna = make_fake_dlna(uuid)
-        adapter.dlna.Stop = AsyncMock()
+        adapter.dlna.stop = AsyncMock()
         adapter.loop = asyncio.get_running_loop()
         adapter._active_operation_id = 0
         adapter._active_target_uri = None
@@ -182,7 +182,7 @@ async def test_external_playback_takeover_detaches_without_calling_stop(make_ada
     assert adapter.current_track_info is None
     assert adapter._last_finished_target_uri is None
     assert adapter._suppress_auto_next is True
-    adapter.dlna.Stop.assert_not_called()
+    adapter.dlna.stop.assert_not_called()
     notify_disc.assert_awaited_once_with(adapter.dlna)
     assert wait_event.is_set()
 

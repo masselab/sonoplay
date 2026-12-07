@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import StrEnum
 import logging
@@ -112,22 +113,57 @@ _device_record_adapter = TypeAdapter(DeviceRecordDict)
 _meta_record_adapter = TypeAdapter(MetaRecordDict)
 
 
+MAX_INVALID_VALUE_DROP_ROUNDS = 10
+
+
+def _remove_value_at(root: JsonValue, path: tuple[str | int, ...]) -> bool:
+    container = root
+    for step in path[:-1]:
+        if isinstance(container, dict) and isinstance(step, str) and step in container:
+            container = container[step]
+        elif isinstance(container, list) and isinstance(step, int) and 0 <= step < len(container):
+            container = container[step]
+        else:
+            return False
+    last = path[-1]
+    if isinstance(container, dict) and isinstance(last, str) and last in container:
+        del container[last]
+        return True
+    if isinstance(container, list) and isinstance(last, int) and 0 <= last < len(container):
+        del container[last]
+        return True
+    return False
+
+
+def _paths_to_drop(error: ValidationError) -> list[tuple[str | int, ...]]:
+    paths = []
+    for issue in error.errors():
+        location = tuple(issue["loc"])
+        missing_value_means_its_container_is_unusable = issue["type"] == "missing"
+        paths.append(location[:-1] if missing_value_means_its_container_is_unusable else location)
+    return sorted(set(paths), reverse=True)
+
+
 def validate_keeping_valid_fields[T](adapter: TypeAdapter[T], raw: JsonValue, entry_name: str) -> T | None:
-    try:
-        return adapter.validate_python(raw)
-    except ValidationError as error:
-        if not isinstance(raw, dict):
-            logger.warning("dropping stored entry %s: expected a JSON object", entry_name)
-            return None
-        invalid_fields = {str(issue["loc"][0]) for issue in error.errors() if issue["loc"]}
-        valid_fields = {key: value for key, value in raw.items() if key not in invalid_fields}
-    try:
-        validated = adapter.validate_python(valid_fields)
-    except ValidationError:
-        logger.warning("dropping stored entry %s: invalid fields %s", entry_name, sorted(invalid_fields))
+    if not isinstance(raw, dict):
+        logger.warning("dropping stored entry %s: expected a JSON object", entry_name)
         return None
-    logger.warning("dropping invalid fields %s of stored entry %s", sorted(invalid_fields), entry_name)
-    return validated
+    remaining: JsonValue = deepcopy(raw)
+    dropped: list[str] = []
+    for _ in range(MAX_INVALID_VALUE_DROP_ROUNDS):
+        try:
+            validated = adapter.validate_python(remaining)
+        except ValidationError as error:
+            paths = _paths_to_drop(error)
+            if any(not path for path in paths) or not any(_remove_value_at(remaining, path) for path in paths):
+                break
+            dropped.extend(".".join(str(step) for step in path) for path in paths)
+            continue
+        if dropped:
+            logger.warning("dropping invalid values %s of stored entry %s", sorted(dropped), entry_name)
+        return validated
+    logger.warning("dropping stored entry %s: invalid values %s", entry_name, sorted(dropped))
+    return None
 
 
 def parse_data_file(raw: JsonObject) -> DataFileContents:

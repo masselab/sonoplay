@@ -2,6 +2,7 @@ from datetime import timedelta
 
 import pytest
 
+from sonoplay.dlna.dlna_device import DlnaDevice, DlnaDeviceService
 from sonoplay.dlna.renderer_replies import (
     PositionInfo,
     TransportChangeEvent,
@@ -9,7 +10,7 @@ from sonoplay.dlna.renderer_replies import (
     mute_from_soap,
     volume_from_soap,
 )
-from sonoplay.dlna.xml import parse_xml
+from sonoplay.dlna.xml import UPNP_AVT_SERVICE_TYPE, parse_xml
 
 
 def test_position_reply_parses_times_and_uri() -> None:
@@ -60,3 +61,54 @@ def test_notify_finds_last_change_among_other_properties() -> None:
 
 def test_notify_without_last_change_is_ignored() -> None:
     assert TransportChangeEvent.from_notify(parse_xml(_notify("<Volume>10</Volume>"))) is None
+
+
+class _SoapReply:
+    def __init__(self, xml: str) -> None:
+        self.status = 200
+        self.ok = True
+        self._xml = xml
+
+    async def text(self) -> str:
+        return self._xml
+
+    async def __aenter__(self) -> "_SoapReply":
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        return None
+
+
+class _ClientReplying:
+    def __init__(self, xml: str) -> None:
+        self._xml = xml
+
+    def post(self, url: str, **kwargs: object) -> _SoapReply:
+        return _SoapReply(self._xml)
+
+
+def _service() -> DlnaDeviceService:
+    device = DlnaDevice("http://10.0.0.5:1400/description.xml")
+    device.name = "Renderer"
+    service = DlnaDeviceService({"serviceType": UPNP_AVT_SERVICE_TYPE, "controlURL": "/ctl"}, device)
+    service._spec_info = {"scpd": {"actionList": {"action": {"name": "GetPositionInfo"}}}}
+    return service
+
+
+def _envelope(body: str) -> str:
+    return f'<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>{body}</s:Body></s:Envelope>'
+
+
+async def test_reply_missing_the_action_response_is_no_reply() -> None:
+    unknown_namespace_reply = _envelope(
+        '<u:GetPositionInfoResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:3"><TrackURI>x</TrackURI>'
+        "</u:GetPositionInfoResponse>"
+    )
+
+    assert await _service().control("GetPositionInfo", {}, client=_ClientReplying(unknown_namespace_reply)) is None
+
+
+async def test_empty_action_response_is_an_empty_reply() -> None:
+    empty_reply = _envelope(f'<u:GetPositionInfoResponse xmlns:u="{UPNP_AVT_SERVICE_TYPE}"/>')
+
+    assert await _service().control("GetPositionInfo", {}, client=_ClientReplying(empty_reply)) is not None

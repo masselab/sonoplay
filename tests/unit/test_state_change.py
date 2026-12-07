@@ -25,10 +25,9 @@ def test_waiter_without_fields_wakes_on_any_change() -> None:
     assert StateChangeWaiter(event=asyncio.Event()).is_woken_by(StateChange(muted=FieldChange(False, True)))
 
 
-def test_waiter_wakes_only_on_its_fields_or_an_elapsed_jump() -> None:
-    waiter = StateChangeWaiter(event=asyncio.Event(), fields=frozenset({StateField.VOLUME}), wake_on_elapsed_jump=True)
+def test_waiter_wakes_only_on_its_fields() -> None:
+    waiter = StateChangeWaiter(event=asyncio.Event(), fields=frozenset({StateField.VOLUME}))
 
     assert waiter.is_woken_by(StateChange(volume=FieldChange(10, 20)))
-    assert waiter.is_woken_by(StateChange(elapsed=FieldChange(1000, 60000)))
     assert not waiter.is_woken_by(StateChange(elapsed=FieldChange(1000, 2000)))
     assert not waiter.is_woken_by(StateChange(muted=FieldChange(False, True)))

@@ -73,9 +73,6 @@ class StateChange:
 class StateChangeWaiter:
     event: asyncio.Event
     fields: frozenset[StateField] = field(default_factory=frozenset)
-    wake_on_elapsed_jump: bool = False
 
     def is_woken_by(self, change: StateChange) -> bool:
-        if not self.fields and not self.wake_on_elapsed_jump:
-            return True
-        return bool(self.fields & change.changed_fields) or (self.wake_on_elapsed_jump and change.elapsed_jumped)
+        return not self.fields or bool(self.fields & change.changed_fields)

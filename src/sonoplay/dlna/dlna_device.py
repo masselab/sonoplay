@@ -297,7 +297,12 @@ class DlnaDeviceService:
                         logger.warning("dlna device control request error: %s", info)
                         return None
                     self._last_errors.pop(action, None)
-                    return element(info, "Envelope", "Body", f"{action}Response") or {}
+                    response_name = f"{action}Response"
+                    body = element(info, "Envelope", "Body")
+                    if body is None or response_name not in body:
+                        logger.debug("dlna %s %s reply has no %s element", self.device.name, action, response_name)
+                        return None
+                    return element(body, response_name) or {}
             except (TimeoutError, ClientConnectionError) as e:
                 if attempt < MAX_RETRIES:
                     logger.debug(

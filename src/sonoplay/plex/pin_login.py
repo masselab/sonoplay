@@ -6,7 +6,7 @@ from typing import TypedDict
 import aiohttp
 
 from sonoplay.core.http import http_session
-from sonoplay.dlna.xml import xml2dict
+from sonoplay.dlna.xml import parse_xml, text
 from sonoplay.plex.headers import PlexDeviceLike, pms_header
 from sonoplay.settings import settings
 
@@ -86,9 +86,11 @@ async def get_pin(device: PlexDeviceLike) -> tuple[str, str]:
         timeout = aiohttp.ClientTimeout(total=settings.http_timeout_plex_tv)
         async with http_session().post(PINS, headers=pms_header(device), timeout=timeout) as p:
             p.raise_for_status()
-            d = xml2dict(await p.text())
-            pin_code = d.pin["@code"]
-            pin_id = d.pin["@id"]
+            pin = parse_xml(await p.text())
+            pin_code = text(pin, "pin", "@code")
+            pin_id = text(pin, "pin", "@id")
+            if not pin_code or not pin_id:
+                raise ValueError("plex.tv PIN reply has no code or id")
 
             _pin_cache[device.uuid] = {
                 "pin": pin_code,
@@ -120,8 +122,7 @@ async def check_pin(pin_id: str | int, device: PlexDeviceLike) -> str | None:
             if p.status == 404:
                 return None
             p.raise_for_status()
-            d = xml2dict(await p.text())
-            return d.pin["@authToken"]
+            return text(parse_xml(await p.text()), "pin", "@authToken") or None
     except TimeoutError:
         logger.warning("Timeout checking PIN with plex.tv for %s", device.name)
         return None

@@ -1,4 +1,4 @@
-from sonoplay.dlna.xml import xml2dict
+from sonoplay.dlna.xml import parse_xml, text
 
 SAMSUNG_SET_AV_TRANSPORT_URI_UPNP_CONTROL_NAMESPACE_FAULT = """<?xml version="1.0"?>
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"
@@ -19,10 +19,10 @@ SAMSUNG_SET_AV_TRANSPORT_URI_UPNP_CONTROL_NAMESPACE_FAULT = """<?xml version="1.
 
 
 def test_soap_fault_upnp_error_code_is_reachable_with_control_namespace_stripped():
-    info = xml2dict(SAMSUNG_SET_AV_TRANSPORT_URI_UPNP_CONTROL_NAMESPACE_FAULT)
-    assert info.Envelope.Body.Fault.detail.UPnPError.get("errorCode") == "716"
+    info = parse_xml(SAMSUNG_SET_AV_TRANSPORT_URI_UPNP_CONTROL_NAMESPACE_FAULT)
+    assert text(info, "Envelope", "Body", "Fault", "detail", "UPnPError", "errorCode") == "716"
 
 
 def test_soap_fault_upnp_error_description_is_parsed():
-    info = xml2dict(SAMSUNG_SET_AV_TRANSPORT_URI_UPNP_CONTROL_NAMESPACE_FAULT)
-    assert info.Envelope.Body.Fault.detail.UPnPError.get("errorDescription") == "Resource Not Found"
+    info = parse_xml(SAMSUNG_SET_AV_TRANSPORT_URI_UPNP_CONTROL_NAMESPACE_FAULT)
+    assert text(info, "Envelope", "Body", "Fault", "detail", "UPnPError", "errorDescription") == "Resource Not Found"

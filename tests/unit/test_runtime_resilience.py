@@ -3,7 +3,6 @@ from collections.abc import Iterator
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from dotmap import DotMap
 import pytest
 
 from sonoplay.core.tasks import cancel_background_tasks, spawn
@@ -62,7 +61,7 @@ def _member(uuid: str, volume_max: int, current_volume: int) -> MagicMock:
     member.uuid = uuid
     member.volume_min = 0
     member.volume_max = volume_max
-    member.GetVolume = AsyncMock(return_value=DotMap(CurrentVolume=current_volume))
+    member.get_volume = AsyncMock(return_value=current_volume)
     return member
 
 
@@ -77,17 +76,17 @@ async def test_group_volume_reads_back_what_was_set_on_mixed_range_members() -> 
     members = [_member("uuid:a", 60, 30), _member("uuid:b", 100, 50)]
     group._resolve_members = AsyncMock(return_value=(members, []))
 
-    volume = await group.GetVolume()
+    volume = await group.get_volume()
 
-    assert volume.CurrentVolume == 50
+    assert volume == 50
 
 
 async def test_paused_group_keeps_reporting_member_state() -> None:
     group = _group(heterogeneous=False)
     group._fan_out = AsyncMock(return_value=None)
 
-    await group.Play()
-    await group.Pause()
+    await group.play()
+    await group.pause()
 
     assert not group._must_hide_members_solo_playback_from_group_stats
 

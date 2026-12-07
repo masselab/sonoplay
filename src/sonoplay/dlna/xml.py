@@ -1,9 +1,8 @@
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from html import unescape
 import re
 
-from dotmap import DotMap
 import xmltodict
 
 UPNP_AVT_SERVICE_TYPE = "urn:schemas-upnp-org:service:AVTransport:1"
@@ -32,7 +31,20 @@ def escape_bare_ampersands(xml: str) -> str:
     return _BARE_AMPERSAND_RE.sub(_keep_verbatim_section_or_escape_ampersand, xml)
 
 
-def xml2dict(xml: str | bytes) -> DotMap:
+type XmlValue = str | None | XmlElement | list[XmlValue]
+type XmlElement = dict[str, XmlValue]
+type XmlParserOutput = str | None | list[XmlParserOutput] | Mapping[str, XmlParserOutput]
+
+
+def _as_xml_value(raw: XmlParserOutput) -> XmlValue:
+    if raw is None or isinstance(raw, str):
+        return raw
+    if isinstance(raw, list):
+        return [_as_xml_value(item) for item in raw]
+    return {key: _as_xml_value(value) for key, value in raw.items()}
+
+
+def parse_xml(xml: str | bytes) -> XmlElement:
     if not isinstance(xml, str):
         xml = escape_bare_ampersands(unescape_xml(xml))
     parsed = xmltodict.parse(
@@ -47,42 +59,61 @@ def xml2dict(xml: str | bytes) -> DotMap:
             SOAP_FAULT_UPNP_ERROR_NAMESPACE: None,
         },
     )
-    return DotMap(parsed)
+    return {key: _as_xml_value(value) for key, value in parsed.items()}
 
 
-type XmlScalar = str | int | float | bool
+def element(node: XmlValue, *path: str) -> XmlElement | None:
+    current = node
+    for key in path:
+        if isinstance(current, list):
+            current = current[0] if current else None
+        if not isinstance(current, dict):
+            return None
+        current = current.get(key)
+    if isinstance(current, list):
+        current = current[0] if current else None
+    return current if isinstance(current, dict) else None
 
 
-type XmlValue = XmlScalar | None | DotMap | Mapping[str, XmlValue] | Sequence[XmlValue]
-
-
-def extract_value[T: XmlValue](value: XmlValue, default: T | None = None) -> XmlValue | T:
-    if value is None:
-        return default
-    if isinstance(value, DotMap):
-        if "@val" in value:
-            return extract_value(value["@val"], default)
-        values = list(value.values())
-        if len(values) == 1:
-            return extract_value(values[0], default)
-        return default if default is not None else value
+def elements(node: XmlValue, key: str) -> list[XmlElement]:
+    if not isinstance(node, dict):
+        return []
+    value = node.get(key)
     if isinstance(value, dict):
-        if "@val" in value:
-            return extract_value(value["@val"], default)
-        values = list(value.values())
-        if len(values) == 1:
-            return extract_value(values[0], default)
-        return default if default is not None else value
-    if isinstance(value, (list, tuple)):
-        if len(value) == 0:
-            return default
-        return extract_value(value[0], default)
-    return value
+        return [value]
+    if isinstance(value, list):
+        return [item for item in value if isinstance(item, dict)]
+    return []
+
+
+def text(node: XmlValue, *path: str) -> str | None:
+    current = node
+    for key in path:
+        if isinstance(current, list):
+            current = current[0] if current else None
+        if not isinstance(current, dict):
+            return None
+        current = current.get(key)
+    return extract_value(current)
+
+
+def extract_value(value: XmlValue) -> str | None:
+    if value is None or isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return extract_value(value[0]) if value else None
+    if "@val" in value:
+        return extract_value(value["@val"])
+    if "#text" in value:
+        return extract_value(value["#text"])
+    values = list(value.values())
+    if len(values) == 1:
+        return extract_value(values[0])
+    return None
 
 
 def _extract_time_value(value: XmlValue) -> str:
-    extracted = extract_value(value, default="00:00:00")
-    return str(extracted)
+    return extract_value(value) or "00:00:00"
 
 
 def parse_timedelta(value: XmlValue) -> timedelta:

@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from html import escape as xml_escape
 import logging
@@ -11,7 +11,6 @@ from urllib.parse import urljoin, urlparse
 
 import aiohttp
 from aiohttp import ClientConnectionError, ClientConnectorError
-from dotmap import DotMap
 
 if TYPE_CHECKING:
     pass
@@ -21,13 +20,18 @@ from sonoplay.core.tasks import spawn_on
 from sonoplay.dlna.device_events import announce_device_disconnected
 from sonoplay.dlna.discover import guess_local_ip
 from sonoplay.dlna.quirks import get_device_quirks
+from sonoplay.dlna.renderer_replies import PositionInfo, TransportInfo, mute_from_soap, volume_from_soap
 from sonoplay.dlna.xml import (
     UPNP_AVT_SERVICE_TYPE,
     UPNP_RC_SERVICE_TYPE,
+    XmlElement,
     XmlValue,
+    element,
+    elements,
     escape_bare_ampersands,
     extract_value,
-    xml2dict,
+    parse_xml,
+    text,
 )
 from sonoplay.plex.adapters import adapters, remove_adapter
 from sonoplay.settings import settings
@@ -52,7 +56,6 @@ DEFAULT_ACTION_DATA: dict[str, str | int] = {
 }
 
 type ActionFieldValue = str | int | float | bool | None
-type ActionDataInput = Mapping[str, ActionFieldValue] | ActionFieldValue
 
 
 class _SubscribeToken:
@@ -165,10 +168,8 @@ async def remove_device(uuid: str) -> bool:
 
 
 def as_text(value: XmlValue, default: str | int | float | bool = "") -> str:
-    extracted = extract_value(value, default)
-    if extracted is None:
-        return str(default)
-    return str(extracted)
+    extracted = extract_value(value)
+    return extracted if extracted is not None else str(default)
 
 
 class DlnaDeviceService:
@@ -184,7 +185,7 @@ class DlnaDeviceService:
         self.device = device
         self.subscribed = False
         self.subscribe_loop_token: _SubscribeToken | None = None
-        self._spec_info: DotMap | None = None
+        self._spec_info: XmlElement | None = None
         self.next_subscribe_call_time: datetime | None = None
         self._subscription_expiry: datetime | None = None
         self._resubscribe_margin_seconds = 30
@@ -195,7 +196,7 @@ class DlnaDeviceService:
     def payload_from_template(self, action: str, data: Mapping[str, ActionFieldValue]) -> str:
         fields = ""
         for tag, value in data.items():
-            escaped_value = xml_escape(as_text(value))
+            escaped_value = xml_escape("" if value is None else str(value))
             fields += f"<{tag}>{escaped_value}</{tag}>"
         payload = PAYLOAD_FMT.format(action=action, urn=self.urn, fields=fields)
         return payload
@@ -206,13 +207,13 @@ class DlnaDeviceService:
 
         try:
             sanitized = sanitize_soap_response(response_text)
-            info = xml2dict(sanitized)
+            info = parse_xml(sanitized)
 
-            fault = info.Envelope.Body.Fault
+            fault = element(info, "Envelope", "Body", "Fault")
             if fault:
-                error_code = fault.detail.UPnPError.get("errorCode")
-                error_desc = fault.detail.UPnPError.get("errorDescription")
-                faultstring = fault.get("faultstring")
+                error_code = text(fault, "detail", "UPnPError", "errorCode")
+                error_desc = text(fault, "detail", "UPnPError", "errorDescription")
+                faultstring = text(fault, "faultstring")
 
                 if error_desc or error_code:
                     message = f"UPnP error {error_code}: {error_desc}"
@@ -239,9 +240,9 @@ class DlnaDeviceService:
     async def control(
         self,
         action: str,
-        data: ActionDataInput,
+        data: Mapping[str, ActionFieldValue],
         client: aiohttp.ClientSession | None = None,
-    ) -> DotMap | None:
+    ) -> XmlElement | None:
         headers = {
             "Content-Type": 'text/xml; charset="utf-8"',
             "SOAPACTION": f'"{self.urn}#{action}"',
@@ -253,27 +254,11 @@ class DlnaDeviceService:
         if action_spec is None:
             raise Exception(f"No such action {action}, {self.service_type}")
 
-        payload_data: dict[str, ActionFieldValue] = dict(data) if isinstance(data, Mapping) else {}
-        if action_spec.argumentList.argument:
-            args: list[DotMap]
-            if isinstance(action_spec.argumentList.argument, list):
-                args = action_spec.argumentList.argument
-            else:
-                args = [action_spec.argumentList.argument]
-            if not isinstance(data, Mapping):
-                none_default_arguments: list[DotMap] = []
-                for argument in args:
-                    arg_name = as_text(argument.get("name"))
-                    if arg_name not in DEFAULT_ACTION_DATA.keys():
-                        none_default_arguments.append(argument)
-                if len(none_default_arguments) == 1:
-                    payload_data = {as_text(none_default_arguments[0].get("name")): data}
-                elif len(none_default_arguments) != 0:
-                    raise Exception(f"{action} needs {len(none_default_arguments)} arguments, pass data as dict.")
-            for argument in args:
-                arg_name = as_text(argument.get("name"))
-                if arg_name in DEFAULT_ACTION_DATA.keys() and arg_name not in payload_data.keys():
-                    payload_data[arg_name] = DEFAULT_ACTION_DATA[arg_name]
+        payload_data: dict[str, ActionFieldValue] = dict(data)
+        for argument in elements(element(action_spec, "argumentList"), "argument"):
+            arg_name = as_text(argument.get("name"))
+            if arg_name in DEFAULT_ACTION_DATA and arg_name not in payload_data:
+                payload_data[arg_name] = DEFAULT_ACTION_DATA[arg_name]
         payload = self.payload_from_template(action, payload_data)
 
         for attempt in range(1, MAX_RETRIES + 1):
@@ -302,17 +287,17 @@ class DlnaDeviceService:
                         logger.debug("dlna %s %s sanitized malformed XML response", self.device.name, action)
 
                     try:
-                        info = xml2dict(sanitized)
+                        info = parse_xml(sanitized)
                     except Exception as parse_error:
                         logger.warning("dlna %s %s XML parse error: %s", self.device.name, action, str(parse_error))
                         return None
 
-                    error = info.Envelope.Body.Fault.detail.UPnPError.get("errorDescription")
+                    error = text(info, "Envelope", "Body", "Fault", "detail", "UPnPError", "errorDescription")
                     if error is not None:
-                        logger.warning("dlna device control request error: %s", info.toDict())
+                        logger.warning("dlna device control request error: %s", info)
                         return None
                     self._last_errors.pop(action, None)
-                    return info.Envelope.Body.get(f"{action}Response")
+                    return element(info, "Envelope", "Body", f"{action}Response") or {}
             except (TimeoutError, ClientConnectionError) as e:
                 if attempt < MAX_RETRIES:
                     logger.debug(
@@ -441,7 +426,7 @@ class DlnaDeviceService:
             self._subscribe_failing = True
         return False
 
-    async def get_spec(self, client: aiohttp.ClientSession | None = None) -> DotMap:
+    async def get_spec(self, client: aiohttp.ClientSession | None = None) -> XmlElement:
         if self._spec_info is not None:
             return self._spec_info
         if client is None:
@@ -449,29 +434,23 @@ class DlnaDeviceService:
         async with client.get(self.spec_url) as response:
             response.raise_for_status()
             xml = re.sub(' xmlns="[^"]+"', "", await response.text(), count=1)
-            info = xml2dict(xml)
+            info = parse_xml(xml)
             self._spec_info = info
-        return self._spec_info
+        return info
 
-    async def get_actions(self, client: aiohttp.ClientSession | None = None) -> list[DotMap]:
+    async def get_actions(self, client: aiohttp.ClientSession | None = None) -> list[XmlElement]:
         spec = await self.get_spec(client=client)
-        actions = spec["scpd"]["actionList"]["action"]
-        if not isinstance(actions, (list, tuple)):
-            actions = [actions]
-        return list(actions)
+        return elements(element(spec, "scpd", "actionList"), "action")
 
-    async def get_action_spec(self, action_name: str, client: aiohttp.ClientSession | None = None) -> DotMap | None:
+    async def get_action_spec(self, action_name: str, client: aiohttp.ClientSession | None = None) -> XmlElement | None:
         for action in await self.get_actions(client=client):
             if as_text(action.get("name")) == action_name:
                 return action
         return None
 
-    async def get_state_variables(self) -> list[DotMap]:
+    async def get_state_variables(self) -> list[XmlElement]:
         spec = await self.get_spec()
-        vars = spec["scpd"]["serviceStateTable"]["stateVariable"]
-        if not isinstance(vars, (list, tuple)):
-            vars = [vars]
-        return list(vars)
+        return elements(element(spec, "scpd", "serviceStateTable"), "stateVariable")
 
 
 class DlnaDevice:
@@ -481,7 +460,7 @@ class DlnaDevice:
         self.manufacturer: str = ""
         self.model: str = ""
         self.ip: str = ""
-        self.info: DotMap | None = None
+        self.info: XmlElement | None = None
         self.services: dict[str, DlnaDeviceService] = {}
         self.volume_max: int = 100
         self.volume_min: int = 0
@@ -496,11 +475,9 @@ class DlnaDevice:
                 if response.ok:
                     xml = await response.text()
                     xml = re.sub(' xmlns="[^"]+"', "", xml, count=1)
-                    info = xml2dict(xml)
-                    info = info["root"]
-                    self.info = info
-            if self.info:
-                device_info = self.info["device"]
+                    self.info = element(parse_xml(xml), "root")
+            device_info = element(self.info, "device")
+            if device_info is not None:
                 self.name = as_text(device_info.get("friendlyName"))
                 self.manufacturer = as_text(device_info.get("manufacturer"))
                 model_desc = device_info.get("modelDescription", settings.product)
@@ -581,24 +558,13 @@ class DlnaDevice:
                 return service
         return None
 
-    def __getattr__(self, item: str) -> Callable[..., Awaitable[DotMap | None]]:
-        def action(
-            data: ActionDataInput = None, client: aiohttp.ClientSession | None = None
-        ) -> Awaitable[DotMap | None]:
-            return self.action(item, data=data if data is not None else {}, client=client)
-
-        return action
-
     async def action(
         self,
         action: str,
-        data: ActionDataInput = None,
+        data: Mapping[str, ActionFieldValue] | None = None,
         service_type: str | None = None,
         client: aiohttp.ClientSession | None = None,
-    ) -> DotMap | None:
-        if data is None:
-            empty_data: dict[str, ActionFieldValue] = {}
-            data = empty_data
+    ) -> XmlElement | None:
         await self.get_data()
         service = None
         if service_type is not None:
@@ -609,7 +575,41 @@ class DlnaDevice:
             service = await self._find_service_by_action(action)
             if service is None:
                 raise Exception(f"action not found {action}")
-        return await service.control(action, data, client=client)
+        return await service.control(action, data or {}, client=client)
+
+    async def get_transport_info(self, client: aiohttp.ClientSession | None = None) -> TransportInfo | None:
+        body = await self.action("GetTransportInfo", client=client)
+        return TransportInfo.from_soap(body) if body is not None else None
+
+    async def get_position_info(self, client: aiohttp.ClientSession | None = None) -> PositionInfo | None:
+        body = await self.action("GetPositionInfo", client=client)
+        return PositionInfo.from_soap(body) if body is not None else None
+
+    async def get_volume(self, client: aiohttp.ClientSession | None = None) -> int | None:
+        body = await self.action("GetVolume", client=client)
+        return volume_from_soap(body) if body is not None else None
+
+    async def get_mute(self, client: aiohttp.ClientSession | None = None) -> bool | None:
+        body = await self.action("GetMute", client=client)
+        return mute_from_soap(body) if body is not None else None
+
+    async def set_av_transport_uri(self, uri: str, metadata: str, client: aiohttp.ClientSession | None = None) -> None:
+        await self.action("SetAVTransportURI", {"CurrentURI": uri, "CurrentURIMetaData": metadata}, client=client)
+
+    async def play(self, client: aiohttp.ClientSession | None = None) -> None:
+        await self.action("Play", client=client)
+
+    async def pause(self, client: aiohttp.ClientSession | None = None) -> None:
+        await self.action("Pause", client=client)
+
+    async def stop(self, client: aiohttp.ClientSession | None = None) -> None:
+        await self.action("Stop", client=client)
+
+    async def seek(self, target: str, client: aiohttp.ClientSession | None = None) -> None:
+        await self.action("Seek", {"Target": target}, client=client)
+
+    async def set_volume(self, volume: int, client: aiohttp.ClientSession | None = None) -> None:
+        await self.action("SetVolume", {"DesiredVolume": volume}, client=client)
 
     def _get_service(self, service_type: str) -> DlnaDeviceService | None:
         return self.services.get(service_type)
@@ -724,15 +724,14 @@ class DlnaDevice:
         if service is None:
             return
         try:
-            vars = await service.get_state_variables()
-            for v in vars:
-                if as_text(v.get("name")) == "Volume":
-                    r = v.get("allowedValueRange")
-                    if not r:
+            for variable in await service.get_state_variables():
+                if as_text(variable.get("name")) == "Volume":
+                    allowed_range = element(variable, "allowedValueRange")
+                    if not allowed_range:
                         continue
-                    self.volume_min = int(as_text(r.get("minimum"), 0))
-                    self.volume_max = int(as_text(r.get("maximum"), 100))
-                    self.volume_step = int(as_text(r.get("step"), 1))
+                    self.volume_min = int(as_text(allowed_range.get("minimum"), 0))
+                    self.volume_max = int(as_text(allowed_range.get("maximum"), 100))
+                    self.volume_step = int(as_text(allowed_range.get("step"), 1))
                     break
         except Exception:
             logger.exception("Unexpected error parsing volume range")

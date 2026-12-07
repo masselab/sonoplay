@@ -1,4 +1,5 @@
-from sonoplay.dlna.xml import escape_bare_ampersands, xml2dict
+from sonoplay.dlna.renderer_replies import PositionInfo, TransportChangeEvent
+from sonoplay.dlna.xml import element, escape_bare_ampersands, parse_xml
 
 STREAM_URL = "http://192.0.2.1:32400/audio/start.mp3?path=%2Flibrary%2Fmetadata%2F1&session=abc&protocol=http"
 
@@ -33,16 +34,18 @@ def test_escape_bare_ampersands_keeps_existing_entities():
     assert escape_bare_ampersands(s) == s
 
 
-def test_xml2dict_parses_notify_with_url_in_last_change():
-    info = xml2dict(NOTIFY_WITH_ONCE_ESCAPED_URL_IN_LAST_CHANGE)
-    instance = info.propertyset.property.LastChange.Event.InstanceID
-    assert instance.AVTransportURI["@val"] == STREAM_URL
-    assert instance.TransportState["@val"] == "PLAYING"
+def test_notify_with_url_in_last_change_parses_into_a_transport_event():
+    event = TransportChangeEvent.from_notify(parse_xml(NOTIFY_WITH_ONCE_ESCAPED_URL_IN_LAST_CHANGE))
+    assert event is not None
+    assert event.uri == STREAM_URL
+    assert event.state == "PLAYING"
 
 
-def test_xml2dict_parses_soap_response_with_raw_ampersands_once_escaped():
-    info = xml2dict(escape_bare_ampersands(YAMAHA_GET_POSITION_INFO_WITH_RAW_AMPERSAND_IN_TRACK_URI))
-    assert info.Envelope.Body.GetPositionInfoResponse.TrackURI == STREAM_URL
+def test_soap_response_with_raw_ampersands_parses_once_escaped():
+    info = parse_xml(escape_bare_ampersands(YAMAHA_GET_POSITION_INFO_WITH_RAW_AMPERSAND_IN_TRACK_URI))
+    body = element(info, "Envelope", "Body", "GetPositionInfoResponse")
+    assert body is not None
+    assert PositionInfo.from_soap(body).track_uri == STREAM_URL
 
 
 def test_cdata_and_comments_keep_literal_ampersands():

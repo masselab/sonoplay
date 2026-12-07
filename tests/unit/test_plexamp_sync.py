@@ -155,7 +155,7 @@ async def test_subscriber_last_seen_refresh_and_ttl(make_fake_dlna: FakeDlnaFact
         mock_http = MagicMock()
         mock_http.post.return_value = _FakePostContext()
         with (
-            patch("sonoplay.plex.subscribe.g._http", mock_http),
+            patch("sonoplay.core.http._session", mock_http),
             patch("sonoplay.plex.subscribe.subscriber_send_headers", return_value={}),
         ):
             await sub.send('<MediaContainer commandID="{command_id}"/>', device)
@@ -192,7 +192,7 @@ async def test_subscriber_send_backoff_and_recovery(make_fake_dlna: FakeDlnaFact
         after_second_four_second_backoff,
     ]
     with (
-        patch("sonoplay.plex.subscribe.g._http", mock_http),
+        patch("sonoplay.core.http._session", mock_http),
         patch("sonoplay.plex.subscribe.subscriber_send_headers", return_value={}),
         patch("sonoplay.plex.subscribe.time.monotonic", side_effect=clock_readings),
     ):

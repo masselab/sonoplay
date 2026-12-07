@@ -7,7 +7,7 @@ from typing import override
 import aiohttp
 from fastapi import Request
 
-from sonoplay.core.http import g
+from sonoplay.core.http import close_http_session, http_session, open_http_session
 from sonoplay.core.logging import apply_log_level
 from sonoplay.core.tasks import cancel_background_tasks, spawn
 from sonoplay.dlna.discover import DlnaDiscover
@@ -109,7 +109,7 @@ _LOCATION_PROBE_TIMEOUT = aiohttp.ClientTimeout(total=3)
 
 async def _answers_at_its_location(device: DlnaDevice) -> bool:
     try:
-        async with g.http.get(device.location_url, timeout=_LOCATION_PROBE_TIMEOUT) as response:
+        async with http_session().get(device.location_url, timeout=_LOCATION_PROBE_TIMEOUT) as response:
             return response.ok
     except (aiohttp.ClientError, TimeoutError):
         return False
@@ -159,7 +159,7 @@ async def on_startup() -> None:
     logging.getLogger("uvicorn.access").addFilter(SuppressNoisyHTTPLogsFilter())
     apply_stored_audio_settings()
     timeout = aiohttp.ClientTimeout(total=settings.http_timeout_default, connect=settings.http_timeout_connect)
-    g.http = aiohttp.ClientSession(timeout=timeout)
+    open_http_session(timeout)
     await dlna_discover.discover()
     spawn(sub_man.start(), name="plex subscriber notify")
     await sub_man.start_cleanup_task()
@@ -188,7 +188,7 @@ async def on_shutdown() -> None:
         if isinstance(result, Exception):
             logger.warning("error while stopping a device at shutdown: %r", result)
     await cancel_background_tasks()
-    await g.close_http()
+    await close_http_session()
 
 
 class SuppressNoisyHTTPLogsFilter(logging.Filter):

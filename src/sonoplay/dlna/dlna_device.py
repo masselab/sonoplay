@@ -16,7 +16,7 @@ from dotmap import DotMap
 if TYPE_CHECKING:
     pass
 
-from sonoplay.core.http import g
+from sonoplay.core.http import http_session
 from sonoplay.core.tasks import spawn_on
 from sonoplay.dlna.device_events import announce_device_disconnected
 from sonoplay.dlna.discover import guess_local_ip
@@ -248,7 +248,7 @@ class DlnaDeviceService:
             "User-Agent": "SonoPlay/1.0",
         }
         if client is None:
-            client = g.http
+            client = http_session()
         action_spec = await self.get_action_spec(action, client=client)
         if action_spec is None:
             raise Exception(f"No such action {action}, {self.service_type}")
@@ -397,7 +397,7 @@ class DlnaDeviceService:
                 "SID": self.sid,
                 "Timeout": f"Second-{effective_timeout}",
             }
-            async with g.http.request(
+            async with http_session().request(
                 "SUBSCRIBE", self.event_url, headers=renew_headers, timeout=request_timeout
             ) as response:
                 if response.ok:
@@ -425,7 +425,9 @@ class DlnaDeviceService:
             + ">",
             "Timeout": f"Second-{effective_timeout}",
         }
-        async with g.http.request("SUBSCRIBE", self.event_url, headers=headers, timeout=request_timeout) as response:
+        async with http_session().request(
+            "SUBSCRIBE", self.event_url, headers=headers, timeout=request_timeout
+        ) as response:
             if response.ok:
                 self._mark_subscribed(response.headers.get("SID"), effective_timeout)
                 logger.debug("%s subscribed, expires in %ds", self.device.name, effective_timeout)
@@ -443,7 +445,7 @@ class DlnaDeviceService:
         if self._spec_info is not None:
             return self._spec_info
         if client is None:
-            client = g.http
+            client = http_session()
         async with client.get(self.spec_url) as response:
             response.raise_for_status()
             xml = re.sub(' xmlns="[^"]+"', "", await response.text(), count=1)
@@ -490,7 +492,7 @@ class DlnaDevice:
 
     async def get_data(self) -> None:
         if self.info is None:
-            async with g.http.get(self.location_url) as response:
+            async with http_session().get(self.location_url) as response:
                 if response.ok:
                     xml = await response.text()
                     xml = re.sub(' xmlns="[^"]+"', "", xml, count=1)

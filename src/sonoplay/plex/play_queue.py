@@ -10,7 +10,7 @@ from starlette.datastructures import URL
 if TYPE_CHECKING:
     from sonoplay.plex.plex_lib import PlexLib
 
-from sonoplay.core.http import g
+from sonoplay.core.http import http_session
 from sonoplay.dlna.didl import TRANSCODED_STREAM_MIME_TYPE, build_didl_lite_metadata, mime_type_for_container
 from sonoplay.settings import settings
 
@@ -57,7 +57,7 @@ class PlayQueue:
         if self.info is None:
             url = self.plex_lib.build_url(self._fetch_key())
             logger.debug("get queue %s", url)
-            async with g.http.get(url, headers=self.plex_lib.request_headers(accept_json=True)) as res:
+            async with http_session().get(url, headers=self.plex_lib.request_headers(accept_json=True)) as res:
                 res.raise_for_status()
                 self.info = DotMap((await res.json())["MediaContainer"])
                 for idx, track in enumerate(await self.available_tracks()):
@@ -75,7 +75,7 @@ class PlayQueue:
         old_selected_item_offset = await self.selected_offset()
         url = self.plex_lib.build_url(self._fetch_key())
         logger.debug("refresh queue from %s", url)
-        async with g.http.get(url, headers=self.plex_lib.request_headers(accept_json=True)) as res:
+        async with http_session().get(url, headers=self.plex_lib.request_headers(accept_json=True)) as res:
             res.raise_for_status()
             info = DotMap((await res.json())["MediaContainer"])
             logger.debug(
@@ -314,7 +314,7 @@ class PlayQueue:
             t = await self.track(self.start_offset)
             args["center"] = t.playQueueItemID
         url = url.include_query_params(**args)
-        async with g.http.get(str(url), headers=self.plex_lib.request_headers(accept_json=True)) as res:
+        async with http_session().get(str(url), headers=self.plex_lib.request_headers(accept_json=True)) as res:
             res.raise_for_status()
             info = DotMap((await res.json())["MediaContainer"])
             new_items = list(info.get("Metadata", []))

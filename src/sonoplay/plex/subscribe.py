@@ -6,7 +6,7 @@ import time
 
 import aiohttp
 
-from sonoplay.core.http import g
+from sonoplay.core.http import http_session
 from sonoplay.dlna.device_events import on_device_disconnected
 from sonoplay.dlna.dlna_device import DlnaDevice, devices
 from sonoplay.dlna.registry import get_device_by_uuid
@@ -208,7 +208,7 @@ class SubscribeManager:
         params.update(pms_header(device))
         timeline_url = adapter.plex_lib.get_timeline()
         try:
-            async with g.http.get(timeline_url, params=params) as res:
+            async with http_session().get(timeline_url, params=params) as res:
                 try:
                     res.raise_for_status()
                 except Exception as e:
@@ -351,7 +351,7 @@ class Subscriber:
             return
         msg = msg.format(command_id=self.command_id)
         try:
-            async with g.http.post(
+            async with http_session().post(
                 self.url,
                 data=msg,
                 headers=subscriber_send_headers(device),

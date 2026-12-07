@@ -213,3 +213,15 @@ async def test_skipping_a_rejected_track_releases_the_pending_transport_operatio
     assert settle.is_set()
     assert adapter._transport_cancel_requested
     adapter.next.assert_awaited_once()
+
+
+def test_offline_member_never_snapshotted_still_has_a_detail_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    group = _group(heterogeneous=False)
+    stats_without_a_session = {"play_count": 3, "play_duration_ms": 1000, "status": "offline", "last_seen": None}
+    monkeypatch.setattr(
+        "sonoplay.dlna.virtual.devices.settings", MagicMock(get_device_stats=lambda uuid: stats_without_a_session)
+    )
+
+    detail = group._unresolved_member_detail_always_offline("uuid:never-seen")
+
+    assert (detail["name"], detail["ip"], detail["current_session_ms"]) == ("uuid:never-seen", None, 0)

@@ -53,11 +53,12 @@ def fresh_device_stats() -> DeviceStatsDict:
 def _fill_stats_keys_missing_from_old_files(stored: JsonValue) -> JsonValue:
     if not isinstance(stored, dict):
         return stored
+    defaults = fresh_device_stats()
     stats_from_old_file_with_defaults: JsonObject = {
-        "play_count": 0,
-        "play_duration_ms": 0,
-        "status": DeviceStatus.OFFLINE,
-        "last_seen": None,
+        "play_count": defaults["play_count"],
+        "play_duration_ms": defaults["play_duration_ms"],
+        "status": defaults["status"],
+        "last_seen": defaults["last_seen"],
     }
     stats_from_old_file_with_defaults.update(stored)
     return stats_from_old_file_with_defaults

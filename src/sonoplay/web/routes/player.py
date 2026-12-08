@@ -12,7 +12,7 @@ from sonoplay.dlna.dlna_device import DlnaDevice
 from sonoplay.dlna.registry import get_device_by_uuid
 from sonoplay.plex.adapters import adapter_by_device
 from sonoplay.plex.headers import timeline_poll_headers
-from sonoplay.plex.subscribe import TIMELINE_STOPPED, format_timeline_state, sub_man
+from sonoplay.plex.subscribe import TIMELINE_STOPPED, format_timeline_state, sub_man, with_command_id
 from sonoplay.settings import settings
 from sonoplay.web.lifecycle import guess_host_ip
 from sonoplay.web.responses import XML_OK, build_response
@@ -279,7 +279,7 @@ async def timeline_poll(
                     msg = format_timeline_state(state)
             if msg is None:
                 msg = TIMELINE_STOPPED
-        msg = msg.format(command_id=commandID)
+        msg = with_command_id(msg, commandID)
         if datetime.now(UTC) - begin_time >= timedelta(milliseconds=500):
             logger.debug(f"Slow poll request: {request.url} took {datetime.now(UTC) - begin_time}")
         spawn(sub_man.notify_server_device(device, force=True), name=f"notify server {device.name}")

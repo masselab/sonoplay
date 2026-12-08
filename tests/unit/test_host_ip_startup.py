@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -81,7 +81,8 @@ async def test_plex_tv_connection_lists_each_uri_once(
     adapter = uninitialized_adapter
     adapter.dlna = make_fake_dlna("dev-1")
     adapter.plex_bind_token = "token"
-    session = MagicMock(put=AsyncMock())
+    session = MagicMock()
+    session.put.return_value.__aenter__.return_value.ok = True
 
     with (
         patch("sonoplay.plex.adapters.http_session", return_value=session),

@@ -10,7 +10,7 @@ from fastapi import Request
 from sonoplay.core.http import close_http_session, http_session, open_http_session
 from sonoplay.core.logging import apply_log_level
 from sonoplay.core.tasks import cancel_background_tasks, spawn
-from sonoplay.dlna.discover import DlnaDiscover
+from sonoplay.dlna.discover import DlnaDiscover, ensure_host_ip
 from sonoplay.dlna.dlna_device import (
     DlnaDevice,
     NotARendererError,
@@ -160,6 +160,7 @@ async def on_startup() -> None:
     apply_stored_audio_settings()
     timeout = aiohttp.ClientTimeout(total=settings.http_timeout_default, connect=settings.http_timeout_connect)
     open_http_session(timeout)
+    ensure_host_ip()
     await dlna_discover.discover()
     spawn(sub_man.start(), name="plex subscriber notify")
     await sub_man.start_cleanup_task()

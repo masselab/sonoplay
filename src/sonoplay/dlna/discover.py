@@ -51,6 +51,15 @@ def guess_local_ip() -> str:
         return "0.0.0.0"
 
 
+def ensure_host_ip() -> str | None:
+    if settings.host_ip in (None, "0.0.0.0"):
+        detected = guess_local_ip()
+        if detected != "0.0.0.0":
+            settings.host_ip = detected
+            logger.info("detected local host ip %s", detected)
+    return None if settings.host_ip == "0.0.0.0" else settings.host_ip
+
+
 class SsdpDiscoveryProtocol(asyncio.DatagramProtocol):
     def __init__(self, discover: "DlnaDiscover") -> None:
         self._discover = discover

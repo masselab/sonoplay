@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 from sonoplay.core.http import http_session
 from sonoplay.core.tasks import spawn_on
 from sonoplay.dlna.device_events import announce_device_disconnected
-from sonoplay.dlna.discover import guess_local_ip
+from sonoplay.dlna.discover import ensure_host_ip
 from sonoplay.dlna.quirks import get_device_quirks
 from sonoplay.dlna.renderer_replies import PositionInfo, TransportInfo, mute_from_soap, volume_from_soap
 from sonoplay.dlna.xml import (
@@ -363,9 +363,8 @@ class DlnaDeviceService:
 
     async def subscribe(self, timeout_sec: int | None = None, force: bool = False) -> bool | None:
         effective_timeout = self.effective_subscribe_timeout(timeout_sec)
-        if settings.host_ip is None:
-            settings.host_ip = guess_local_ip()
-        if settings.host_ip in (None, "0.0.0.0"):
+        host_ip = ensure_host_ip()
+        if host_ip is None:
             logger.warning("dlna subscribe no host ip")
             return False
         if not force and self.next_subscribe_call_time is not None:
@@ -401,7 +400,7 @@ class DlnaDeviceService:
                 )
                 self.sid = None
 
-        callback_host = settings.dlna_callback_host or settings.host_ip
+        callback_host = settings.dlna_callback_host or host_ip
         headers = {
             "Cache-Control": "no-cache",
             "User-Agent": "SonoPlay/1.0",

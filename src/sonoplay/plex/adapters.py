@@ -1147,9 +1147,8 @@ class PlexDlnaAdapter:
             self.plex_bind_token = settings.get_token_for_uuid(self.dlna.uuid)
             if not self.plex_bind_token:
                 return
-        conn = [("Connection[][uri]", f"http://{settings.host_ip}:{settings.http_port}")]
-        if settings.extra_connection_host:
-            conn.append(("Connection[][uri]", f"http://{settings.extra_connection_host}:{settings.http_port}"))
+        hosts = dict.fromkeys(host for host in (settings.host_ip, settings.extra_connection_host) if host)
+        conn = [("Connection[][uri]", f"http://{host}:{settings.http_port}") for host in hosts]
         await http_session().put(
             f"https://plex.tv/devices/{self.dlna.uuid}?X-Plex-Token={self.plex_bind_token}",
             data=conn,

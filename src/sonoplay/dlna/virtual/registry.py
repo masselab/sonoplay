@@ -17,9 +17,11 @@ from sonoplay.dlna.virtual.store import (
     VirtualDeviceMetadataDict,
     VolumeMetaDict,
     capability_signature,
+    member_snapshot,
     now_iso,
     read_store,
     store_path,
+    volume_meta,
 )
 from sonoplay.plex.adapters import adapter_by_device, adapters, remove_adapter
 from sonoplay.plex.gdm import PlexGDM
@@ -27,6 +29,12 @@ from sonoplay.settings import atomic_write_text, settings
 from sonoplay.settings.datastore import DeviceStatus
 
 logger = logging.getLogger(__name__)
+
+_OFFLINE_LAMP = ("lamp-offline", "Unavailable")
+_LAMP_BY_STATUS = {
+    DeviceStatus.PLAYING: ("lamp-playing", "Playing"),
+    DeviceStatus.ONLINE: ("lamp-online", "Available"),
+}
 
 
 class PhysicalDeviceSnapshotDict(TypedDict):
@@ -76,11 +84,8 @@ _virtual_gdm_sessions: dict[str, "PlexGDM"] = {}
 
 async def _ensure_virtual_runtime(device: VirtualDlnaDevice) -> None:
     adapter = adapters.get(device.uuid)
-    adapter_created = False
     if adapter is None:
         adapter = await adapter_by_device(device)
-        adapter_created = True
-    if adapter_created:
         adapter.start_plex_tv_notify()
     if settings.host_ip not in (None, "0.0.0.0"):
         spawn(adapter.update_plex_tv_connection(), name=f"plex.tv connection {device.name}")
@@ -100,8 +105,7 @@ async def _stop_virtual_runtime(uuid_value: str, device: VirtualDlnaDevice | Non
     if adapter is not None:
         await remove_adapter(adapter)
 
-    if device is None:
-        device = _virtual_devices.get(uuid_value)
+    device = device or _virtual_devices.get(uuid_value)
     if device is not None:
         device._release_all_control()
         try:
@@ -132,8 +136,7 @@ def list_virtual_devices() -> list[VirtualDlnaDevice]:
 
 
 async def list_virtual_devices_with_summaries() -> list[VirtualDeviceSummaryDict]:
-    devices = list_virtual_devices()
-    return [await device.summary() for device in devices]
+    return [await device.summary() for device in list_virtual_devices()]
 
 
 async def get_virtual_device_by_uuid(uuid_value: str) -> VirtualDlnaDevice | None:
@@ -157,68 +160,48 @@ async def _resolve_physical_members(member_uuids: Iterable[str]) -> list["DlnaDe
     return resolved
 
 
-async def _build_definition(
+def _build_definition(
     name: str, member_devices: list["DlnaDevice"], existing_uuid: str | None = None
 ) -> VirtualDeviceDefinition:
     if not member_devices:
         raise VirtualDeviceError("Virtual device must include at least one member")
 
+    first_member = member_devices[0]
     member_signatures = {device.uuid: capability_signature(device) for device in member_devices}
-    unique_signatures = set(member_signatures.values())
-    is_heterogeneous = len(unique_signatures) > 1
-
-    first_member_signature_as_group_reference = member_signatures[member_devices[0].uuid]
-
-    member_capabilities: dict[str, MemberCapabilityDict] = {}
-    for device in member_devices:
-        member_capabilities[device.uuid] = {
+    member_capabilities: dict[str, MemberCapabilityDict] = {
+        device.uuid: {
             "volume_min": device.volume_min,
             "volume_max": device.volume_max,
             "volume_step": device.volume_step,
             "capability_hash": member_signatures[device.uuid],
         }
-
-    volume_info: VolumeMetaDict = {
-        "min": member_devices[0].volume_min,
-        "max": member_devices[0].volume_max,
-        "step": member_devices[0].volume_step,
+        for device in member_devices
     }
     metadata: VirtualDeviceMetadataDict = {
         "model": f"{name} (Virtual Group)",
         "ip": settings.host_ip or "virtual",
-        "services": sorted(member_devices[0].services.keys()),
-        "volume": volume_info,
-        "members_snapshot": {
-            device.uuid: {
-                "name": device.name,
-                "ip": device.ip,
-                "model": device.model,
-                "capabilities_hash": capability_signature(device),
-            }
-            for device in member_devices
-        },
+        "services": sorted(first_member.services.keys()),
+        "volume": volume_meta(first_member),
+        "members_snapshot": {device.uuid: member_snapshot(device) for device in member_devices},
     }
-
-    virtual_uuid = existing_uuid or f"virtual-{uuid.uuid4()}"
     now = now_iso()
-    definition = VirtualDeviceDefinition(
-        uuid=virtual_uuid,
+    return VirtualDeviceDefinition(
+        uuid=existing_uuid or f"virtual-{uuid.uuid4()}",
         name=name,
         member_uuids=[device.uuid for device in member_devices],
-        capabilities_hash=first_member_signature_as_group_reference,
-        is_heterogeneous=is_heterogeneous,
+        capabilities_hash=member_signatures[first_member.uuid],
+        is_heterogeneous=len(set(member_signatures.values())) > 1,
         member_capabilities=member_capabilities,
         metadata=metadata,
         created_at=now if existing_uuid is None else _virtual_devices[existing_uuid].definition.created_at,
         updated_at=now,
     )
-    return definition
 
 
 async def create_virtual_device(name: str, member_uuids: list[str]) -> VirtualDeviceSummaryDict:
     async with _registry_lock:
         member_devices = await _resolve_physical_members(member_uuids)
-        definition = await _build_definition(name, member_devices)
+        definition = _build_definition(name, member_devices)
         device = VirtualDlnaDevice(definition)
         _virtual_devices[device.uuid] = device
         await _save_registry()
@@ -250,7 +233,7 @@ async def update_virtual_device(
             )
         else:
             member_devices = await _resolve_physical_members(member_uuids)
-            definition = await _build_definition(new_name, member_devices, existing_uuid=uuid_value)
+            definition = _build_definition(new_name, member_devices, existing_uuid=uuid_value)
 
         device.update_definition(definition)
         await device.refresh_member_snapshot()
@@ -278,15 +261,7 @@ async def list_physical_device_snapshots() -> list[PhysicalDeviceSnapshotDict]:
         adapter = await adapter_by_device(device)
         stats = adapter.stats_snapshot()
         status = stats["status"]
-        if status == DeviceStatus.PLAYING:
-            lamp_class = "lamp-playing"
-            label = "Playing"
-        elif status == DeviceStatus.ONLINE:
-            lamp_class = "lamp-online"
-            label = "Available"
-        else:
-            lamp_class = "lamp-offline"
-            label = "Unavailable"
+        lamp_class, label = _LAMP_BY_STATUS.get(status, _OFFLINE_LAMP)
         snapshots.append(
             {
                 "uuid": device.uuid,
@@ -300,11 +275,7 @@ async def list_physical_device_snapshots() -> list[PhysicalDeviceSnapshotDict]:
                 "play_duration_ms": stats["play_duration_ms"],
                 "capabilities_hash": capability_signature(device),
                 "services": sorted(device.services.keys()),
-                "volume": {
-                    "min": device.volume_min,
-                    "max": device.volume_max,
-                    "step": device.volume_step,
-                },
+                "volume": volume_meta(device),
             }
         )
     return snapshots

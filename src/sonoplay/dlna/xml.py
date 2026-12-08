@@ -62,17 +62,25 @@ def parse_xml(xml: str | bytes) -> XmlElement:
     return {key: _as_xml_value(value) for key, value in parsed.items()}
 
 
-def element(node: XmlValue, *path: str) -> XmlElement | None:
+def _first_if_list(value: XmlValue) -> XmlValue:
+    if isinstance(value, list):
+        return value[0] if value else None
+    return value
+
+
+def _descend(node: XmlValue, path: tuple[str, ...]) -> XmlValue:
     current = node
     for key in path:
-        if isinstance(current, list):
-            current = current[0] if current else None
+        current = _first_if_list(current)
         if not isinstance(current, dict):
             return None
         current = current.get(key)
-    if isinstance(current, list):
-        current = current[0] if current else None
-    return current if isinstance(current, dict) else None
+    return current
+
+
+def element(node: XmlValue, *path: str) -> XmlElement | None:
+    found = _first_if_list(_descend(node, path))
+    return found if isinstance(found, dict) else None
 
 
 def elements(node: XmlValue, key: str) -> list[XmlElement]:
@@ -87,14 +95,7 @@ def elements(node: XmlValue, key: str) -> list[XmlElement]:
 
 
 def text(node: XmlValue, *path: str) -> str | None:
-    current = node
-    for key in path:
-        if isinstance(current, list):
-            current = current[0] if current else None
-        if not isinstance(current, dict):
-            return None
-        current = current.get(key)
-    return extract_value(current)
+    return extract_value(_descend(node, path))
 
 
 def extract_value(value: XmlValue) -> str | None:

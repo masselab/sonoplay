@@ -36,7 +36,6 @@ def _write_text_to_disk(file: TextIO, text: str) -> None:
 
 
 def atomic_write_text(path: Path, text: str) -> None:
-    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     sibling_temp_path = path.with_suffix(path.suffix + ".tmp")
 
@@ -52,11 +51,10 @@ def atomic_write_text(path: Path, text: str) -> None:
         with open(path, mode="w") as f:
             _write_text_to_disk(f, text)
     except Exception:
-        if sibling_temp_path.exists():
-            try:
-                sibling_temp_path.unlink()
-            except Exception as e:
-                logger.debug("Expected cleanup error removing temp file: %s", e)
+        try:
+            sibling_temp_path.unlink(missing_ok=True)
+        except Exception as e:
+            logger.debug("Expected cleanup error removing temp file: %s", e)
         raise
 
 
@@ -107,7 +105,7 @@ class Settings(BaseSettings):
     dlna_callback_host: str | None = None
 
     def dlna_name_alias(self, uuid: str, name: str, ip: str) -> str:
-        alias = self.load_data().get(uuid, DeviceRecordDict()).get("alias")
+        alias = self._device_record(uuid).get("alias")
         if alias is not None:
             return alias
         candidates = {uuid.strip(), name.strip(), ip.strip()}
@@ -121,10 +119,10 @@ class Settings(BaseSettings):
         return name
 
     def save_dlna_name_alias(self, uuid: str, alias: str) -> None:
-        def mutator(record: DeviceRecordDict) -> None:
-            record["alias"] = alias
+        self._mutate_device_record(uuid, lambda record: record.update({"alias": alias}))
 
-        self._mutate_device_record(uuid, mutator)
+    def _device_record(self, uuid: str) -> DeviceRecordDict:
+        return self.load_data().get(uuid, DeviceRecordDict())
 
     def _data_file_path(self) -> Path:
         return Path(self.config_path).joinpath(self.data_file_name)
@@ -134,19 +132,19 @@ class Settings(BaseSettings):
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.exists():
             return DataFileContents()
+        loaded: JsonValue = None
         try:
             with open(path) as f:
-                loaded: JsonValue = json.load(f)
+                loaded = json.load(f)
         except (json.JSONDecodeError, UnicodeDecodeError):
-            quarantine_corrupt_file(path)
-            return DataFileContents()
+            pass
         except OSError as exc:
             logger.error("cannot read %s (%s); using an empty store", path, exc)
             return DataFileContents()
-        if not isinstance(loaded, dict):
-            quarantine_corrupt_file(path)
-            return DataFileContents()
-        return parse_data_file(loaded)
+        if isinstance(loaded, dict):
+            return parse_data_file(loaded)
+        quarantine_corrupt_file(path)
+        return DataFileContents()
 
     def _load_contents(self) -> DataFileContents:
         with data_file_lock:
@@ -182,16 +180,13 @@ class Settings(BaseSettings):
             self.save_data(devices)
 
     def get_token_for_uuid(self, uuid: str) -> str | None:
-        return self.load_data().get(uuid, DeviceRecordDict()).get("token")
+        return self._device_record(uuid).get("token")
 
     def set_token_for_uuid(self, uuid: str, token: str | None) -> None:
-        def mutator(record: DeviceRecordDict) -> None:
-            record["token"] = token
-
-        self._mutate_device_record(uuid, mutator)
+        self._mutate_device_record(uuid, lambda record: record.update({"token": token}))
 
     def get_device_stats(self, uuid: str) -> DeviceStatsDict:
-        stored = self.load_data().get(uuid, DeviceRecordDict()).get("stats")
+        stored = self._device_record(uuid).get("stats")
         return stored.copy() if stored is not None else fresh_device_stats()
 
     def _mutate_device_stats(self, uuid: str, mutator: Callable[[DeviceStatsDict], None]) -> None:
@@ -201,6 +196,7 @@ class Settings(BaseSettings):
             def record_mutator(record: DeviceRecordDict) -> None:
                 stats = record.setdefault("stats", fresh_device_stats())
                 mutator(stats)
+                stats["last_seen"] = datetime.now(UTC).isoformat()
 
             self._mutate_device_record(uuid, record_mutator)
 
@@ -208,23 +204,17 @@ class Settings(BaseSettings):
         def mutator(stats: DeviceStatsDict) -> None:
             stats["play_count"] += 1
             stats["status"] = DeviceStatus.PLAYING
-            stats["last_seen"] = datetime.now(UTC).isoformat()
 
         self._mutate_device_stats(uuid, mutator)
 
     def add_play_duration_ms(self, uuid: str, delta_ms: int) -> None:
         def mutator(stats: DeviceStatsDict) -> None:
             stats["play_duration_ms"] += max(0, delta_ms)
-            stats["last_seen"] = datetime.now(UTC).isoformat()
 
         self._mutate_device_stats(uuid, mutator)
 
     def mark_device_status(self, uuid: str, status: DeviceStatus) -> None:
-        def mutator(stats: DeviceStatsDict) -> None:
-            stats["status"] = status
-            stats["last_seen"] = datetime.now(UTC).isoformat()
-
-        self._mutate_device_stats(uuid, mutator)
+        self._mutate_device_stats(uuid, lambda stats: stats.update({"status": status}))
 
 
 settings = Settings()

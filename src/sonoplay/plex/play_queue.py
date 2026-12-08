@@ -172,12 +172,13 @@ class PlayQueue:
     async def selected_track(self) -> PlexTrack:
         return await self.track(await self.selected_offset())
 
-    async def select_track_key(self, key: str) -> None:
+    async def select_track_key(self, key: str) -> bool:
         await self.ensure_loaded()
         for idx, track in enumerate(self.tracks):
             if track.key == key:
                 await self.set_selected_offset(idx + (self.start_offset or 0))
-                break
+                return True
+        return False
 
     def _transcode_client_identifier(self) -> str:
         client_id = self.plex_lib.client_identifier

@@ -210,6 +210,10 @@ class PlexDlnaAdapter:
     TRACK_END_TOLERANCE_MS = 2000
     MAX_STATE_WAITERS = 3
     CAN_PLAY_MAX_WAIT_SECONDS = 2.0
+    PLAYING_AFTER_LOAD_MAX_WAIT_SECONDS = 10.0
+    PLAYING_AFTER_LOAD_POLL_SECONDS = 0.1
+    RESUME_OFFSET_TOLERANCE_MS = 2000
+    PAUSE_RETRY_SECONDS = 2.0
 
     def __init__(self, dlna: "DlnaDevice | VirtualDlnaDevice", query: QueryParams | None = None) -> None:
         logger.info("init adapter for %s in thread %s", dlna, current_thread().name)
@@ -248,6 +252,8 @@ class PlexDlnaAdapter:
         self._transport_max_attempts = 3
         self._suppress_auto_next = False
         self._transport_cancel_requested = False
+        self._user_resumed_during_load = False
+        self._user_seeked_during_load = False
         self._last_operation_finish_time: float | None = None
         self._post_operation_protection_window = 2.0
         self._last_finished_target_uri: str | None = None
@@ -837,9 +843,11 @@ class PlexDlnaAdapter:
                     if attempt > 1:
                         logger.debug("%s retrying transport load attempt %d for %s", self.dlna.name, attempt, url)
                         self._reset_active_operation_tracking()
-                    await self._issue_transport_commands(
+                    loaded = await self._issue_transport_commands(
                         url, metadata, offset=offset if attempt == 1 else 0, paused=paused
                     )
+                    if not loaded:
+                        break
                     settled = await self._await_transport_settle(operation_id)
                     if self._transport_cancel_requested:
                         logger.info("%s transport operation %d cancelled by stop", self.dlna.name, operation_id)
@@ -864,7 +872,7 @@ class PlexDlnaAdapter:
         self._reset_premature_stopped_tracking()
         self._transport_state_override = TransportStateOverride(TransportState.TRANSITIONING, self._active_target_uri)
 
-    async def _issue_transport_commands(self, url: str, metadata: str = "", *, offset: int, paused: bool) -> None:
+    async def _issue_transport_commands(self, url: str, metadata: str = "", *, offset: int, paused: bool) -> bool:
         self.state.update(state=TransportState.TRANSITIONING)
         self.state.check_all_next_loop = True
         if url == self.state.current_uri:
@@ -878,14 +886,70 @@ class PlexDlnaAdapter:
             await self.dlna.seek(str(timedelta(milliseconds=offset)))
         else:
             self.state.update(position="0")
-        if paused:
-            await self.pause()
-        else:
-            await self._wait_until_device_allows_play()
-            await self.play()
+        await self._wait_until_device_allows_play()
+        self._user_resumed_during_load = False
+        self._user_seeked_during_load = False
+        await self.dlna.play()
+        self.state.check_all_next_loop = True
+        if not paused and offset == 0:
+            return True
+        return await self._settle_loaded_track(offset=offset, paused=paused)
 
     async def _wait_until_device_allows_play(self) -> None:
         await self.dlna.wait_for_can_play(max_wait=self.CAN_PLAY_MAX_WAIT_SECONDS)
+
+    def _load_was_interrupted(self) -> bool:
+        return self._transport_cancel_requested or self._user_resumed_during_load
+
+    async def _settle_loaded_track(self, *, offset: int, paused: bool) -> bool:
+        target_state = TransportState.PAUSED_PLAYBACK if paused else TransportState.PLAYING
+        deadline = time.monotonic() + self.PLAYING_AFTER_LOAD_MAX_WAIT_SECONDS
+        offset_restored = offset == 0
+        next_pause_at = 0.0
+        while time.monotonic() < deadline and not self._load_was_interrupted():
+            info = await self._try_while_loading("GetTransportInfo", self.dlna.get_renderer_transport_info())
+            state = info.state if info is not None else None
+            if state in _LOADED_TRANSPORT_STATES and not (offset_restored or self._user_seeked_during_load):
+                offset_restored = True
+                await self._seek_again_if_play_restarted_track(offset)
+            if state == target_state:
+                self.state.update(state=target_state)
+                self.state.check_all_next_loop = True
+                return True
+            if (
+                state == TransportState.PLAYING
+                and time.monotonic() >= next_pause_at
+                and not self._load_was_interrupted()
+            ):
+                next_pause_at = time.monotonic() + self.PAUSE_RETRY_SECONDS
+                await self._try_while_loading("Pause", self.dlna.pause())
+            await asyncio.sleep(self.PLAYING_AFTER_LOAD_POLL_SECONDS)
+        if self._load_was_interrupted():
+            return True
+        logger.warning(
+            "%s did not settle on the loaded track within %.0fs",
+            self.dlna.name,
+            self.PLAYING_AFTER_LOAD_MAX_WAIT_SECONDS,
+        )
+        if paused:
+            await self._try_while_loading("Stop", self.dlna.stop())
+        return not paused
+
+    async def _try_while_loading[T](self, name: str, command: Awaitable[T]) -> T | None:
+        try:
+            return await command
+        except Exception as e:
+            logger.warning("%s %s failed while loading: %s", self.dlna.name, name, e)
+            return None
+
+    async def _seek_again_if_play_restarted_track(self, offset: int) -> None:
+        info = await self._try_while_loading("GetPositionInfo", self.dlna.get_position_info())
+        if info is not None and info.elapsed.total_seconds() * 1000 >= offset - self.RESUME_OFFSET_TOLERANCE_MS:
+            return
+        target = str(timedelta(milliseconds=offset))
+        logger.debug("%s play restarted the track, seeking again to %s", self.dlna.name, target)
+        await self._try_while_loading("Seek", self.dlna.seek(target))
+        self.state.update(position=target)
 
     async def _await_transport_settle(self, operation_id: int) -> bool:
         if self._active_operation_id != operation_id or self._active_operation_event is None:
@@ -906,6 +970,7 @@ class PlexDlnaAdapter:
             self.wait_state_change_events.pop().event.set()
 
     async def play(self) -> None:
+        self._user_resumed_during_load = True
         await self.dlna.play()
         self.state.check_all_next_loop = True
 
@@ -1013,6 +1078,7 @@ class PlexDlnaAdapter:
         await self.play_selected_queue_item()
 
     async def seek(self, offset: int) -> None:
+        self._user_seeked_during_load = True
         self.state.update(position=str(timedelta(milliseconds=offset)))
         await self.dlna.seek(str(timedelta(milliseconds=offset)))
         self.state.check_all_next_loop = True

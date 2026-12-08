@@ -3,7 +3,7 @@ from collections.abc import Callable
 from functools import partial
 import logging
 import socket
-from typing import override
+from typing import Protocol, override
 
 from sonoplay.core.net import DatagramTransportLike
 from sonoplay.core.tasks import spawn
@@ -15,6 +15,10 @@ logger = logging.getLogger(__name__)
 GDM_MULTICAST_ADDR = "239.0.0.250"
 GDM_MULTICAST_PORT = 32413
 GDM_PORT = 32412
+
+
+class Closable(Protocol):
+    def close(self) -> None: ...
 
 
 class GdmClientProtocol(asyncio.DatagramProtocol):
@@ -58,6 +62,13 @@ class GdmClientProtocol(asyncio.DatagramProtocol):
         self.transport = None
 
 
+def _close_quietly(closable: Closable, what: str) -> None:
+    try:
+        closable.close()
+    except Exception as e:
+        logger.debug("Expected cleanup error closing %s: %s", what, e)
+
+
 def get_protocol(gdm: "PlexGDM") -> Callable[[], GdmClientProtocol]:
     return partial(GdmClientProtocol, gdm)
 
@@ -83,10 +94,7 @@ class PlexGDM:
             "Resource-Identifier": self.device.uuid,
             "Device-Class": "stb",
         }
-        client_data = ""
-        for key, value in data.items():
-            client_data += f"{key}: {value}\n"
-        return client_data
+        return "".join(f"{key}: {value}\n" for key, value in data.items())
 
     def init_socket(self) -> None:
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
@@ -106,12 +114,8 @@ class PlexGDM:
             )
             self.socket.setblocking(False)
         except Exception:
-            if self.socket:
-                try:
-                    self.socket.close()
-                except Exception as e:
-                    logger.debug("Expected cleanup error closing socket: %s", e)
-                self.socket = None
+            _close_quietly(self.socket, "socket")
+            self.socket = None
             raise
 
     def run(self) -> None:
@@ -128,14 +132,8 @@ class PlexGDM:
     def stop(self) -> None:
         transport = self.protocol.transport if self.protocol else None
         if transport is not None:
-            try:
-                transport.close()
-            except Exception as e:
-                logger.debug("Expected cleanup error closing transport: %s", e)
+            _close_quietly(transport, "transport")
         if self.socket:
-            try:
-                self.socket.close()
-            except Exception as e:
-                logger.debug("Expected cleanup error closing socket: %s", e)
+            _close_quietly(self.socket, "socket")
             self.socket = None
         self.protocol = None

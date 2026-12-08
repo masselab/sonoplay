@@ -34,6 +34,9 @@ class StateChangeCallback(Protocol):
 class DlnaState:
     ACTIVE_POLL_INTERVAL_SECONDS = 0.8
     WATCHED_IDLE_POLL_INTERVAL_SECONDS = 5.0
+    TRANSPORT_POLL_EVERY = 10
+    VOLUME_POLL_EVERY = 12
+    MUTE_POLL_EVERY = 51
     CLIENT_INACTIVE_AFTER = timedelta(seconds=90)
     SHUTDOWN_JOIN_TIMEOUT_SECONDS = 2.0
 
@@ -247,25 +250,20 @@ class DlnaState:
             return None
 
     async def check(self, client: aiohttp.ClientSession, check_count: int = 0) -> None:
-        position_check_count = 1
-        volume_check_count = 12
-        state_check_count = 10
-        muted_check_count = 51
         check_all = self.check_all_next_loop
         operation_id = self.adapter._active_operation_id
-        wants_position = check_count % position_check_count == 0 or check_all
         wants_transport = (
-            check_count % state_check_count == 0
+            check_count % self.TRANSPORT_POLL_EVERY == 0
             or bool(operation_id)
             or self.state == TransportState.TRANSITIONING
             or check_all
         )
-        wants_volume = check_count % volume_check_count == 0 or check_all
-        wants_mute = check_count % muted_check_count == 0
+        wants_volume = check_count % self.VOLUME_POLL_EVERY == 0 or check_all
+        wants_mute = check_count % self.MUTE_POLL_EVERY == 0
         if check_all:
             self.check_all_next_loop = False
         position, transport, device_volume, muted = await asyncio.gather(
-            self._poll(self.dlna.get_position_info(client=client) if wants_position else None),
+            self._poll(self.dlna.get_position_info(client=client)),
             self._poll(self.dlna.get_transport_info(client=client) if wants_transport else None),
             self._poll(self.dlna.get_volume(client=client) if wants_volume else None),
             self._poll(self.dlna.get_mute(client=client) if wants_mute else None),
@@ -374,49 +372,17 @@ class DlnaState:
         if not future.cancelled() and future.exception() is not None:
             logger.warning("%s state update failed: %r", self.dlna.name, future.exception())
 
-    async def update_in_thread(
-        self,
-        state: str | None = "",
-        uri: str | None = "",
-        elapsed: int | str = "",
-    ) -> None:
-        next_state = self.state if state == "" else state
-        next_uri = self.current_uri if uri == "" else uri
-        next_elapsed = self.elapsed if elapsed == "" else int(elapsed)
-        if self.state == next_state and self.current_uri == next_uri and self.elapsed == next_elapsed:
-            return
-        if __debug__:
-            logger.debug("%s real update state from sub %s %s %s", self.dlna.name, next_state, next_uri, next_elapsed)
-        if self.change_session_lock is None:
-            self.change_session_lock = asyncio.Lock()
-        async with self.change_session_lock:
-            if __debug__:
-                logger.debug(
-                    "%s real update state from sub in lock %s %s %s", self.dlna.name, next_state, next_uri, next_elapsed
-                )
-            self.begin_change_session()
-            self.state = next_state
-            self.current_uri = next_uri
-            self.elapsed = next_elapsed
-            changed = self.end_change_session()
-            if changed and self.state_change_callback:
-                self.state_change_callback(changed)
+    def _next_values(
+        self, state: str | None, uri: str | None, elapsed: int | str
+    ) -> tuple[str | None, str | None, int] | None:
+        next_values = (
+            self.state if state == "" else state,
+            self.current_uri if uri == "" else uri,
+            self.elapsed if elapsed == "" else int(elapsed),
+        )
+        return None if next_values == (self.state, self.current_uri, self.elapsed) else next_values
 
-    def _apply_update_without_loop(
-        self,
-        state: str | None = "",
-        uri: str | None = "",
-        elapsed: int | str = "",
-    ) -> None:
-        next_state = self.state if state == "" else state
-        next_uri = self.current_uri if uri == "" else uri
-        next_elapsed = self.elapsed if elapsed == "" else int(elapsed)
-        if self.state == next_state and self.current_uri == next_uri and self.elapsed == next_elapsed:
-            return
-        if __debug__:
-            logger.debug(
-                "%s applying state update without loop %s %s %s", self.dlna.name, next_state, next_uri, next_elapsed
-            )
+    def _apply(self, next_state: str | None, next_uri: str | None, next_elapsed: int) -> None:
         self.begin_change_session()
         self.state = next_state
         self.current_uri = next_uri
@@ -424,3 +390,22 @@ class DlnaState:
         changed = self.end_change_session()
         if changed and self.state_change_callback:
             self.state_change_callback(changed)
+
+    async def update_in_thread(self, state: str | None = "", uri: str | None = "", elapsed: int | str = "") -> None:
+        next_values = self._next_values(state, uri, elapsed)
+        if next_values is None:
+            return
+        if __debug__:
+            logger.debug("%s real update state from sub %s %s %s", self.dlna.name, *next_values)
+        if self.change_session_lock is None:
+            self.change_session_lock = asyncio.Lock()
+        async with self.change_session_lock:
+            self._apply(*next_values)
+
+    def _apply_update_without_loop(self, state: str | None = "", uri: str | None = "", elapsed: int | str = "") -> None:
+        next_values = self._next_values(state, uri, elapsed)
+        if next_values is None:
+            return
+        if __debug__:
+            logger.debug("%s applying state update without loop %s %s %s", self.dlna.name, *next_values)
+        self._apply(*next_values)

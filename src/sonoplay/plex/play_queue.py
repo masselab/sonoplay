@@ -70,10 +70,11 @@ class PlayQueue:
             self.tracks = list(page.tracks)
             self._selected_item_id = page.selected_item_id
             self._selected_offset = page.selected_item_offset
-            for idx, track in enumerate(self.tracks):
-                if track.play_queue_item_id == page.selected_item_id:
-                    self.start_offset = page.selected_item_offset - idx
-                    break
+            idx = next(
+                (i for i, track in enumerate(self.tracks) if track.play_queue_item_id == page.selected_item_id), None
+            )
+            if idx is not None:
+                self.start_offset = page.selected_item_offset - idx
         return self.page
 
     async def refresh_queue(self, play_queue_id: int) -> None:
@@ -127,21 +128,7 @@ class PlayQueue:
         if not (0 <= offset < total):
             raise ValueError(f"Queue offset {offset} out of range [0, {total})")
         await self.ensure_loaded()
-
-        while True:
-            last_offset = self.last_offset
-            if last_offset is not None and offset > last_offset - MIN_QUEUE_GAP and last_offset + 1 < total:
-                expanded = await self.more(after=True)
-                if not expanded:
-                    break
-                continue
-            if self.start_offset is not None and offset < self.start_offset + MIN_QUEUE_GAP and self.start_offset > 0:
-                expanded = await self.more(after=False)
-                if not expanded:
-                    break
-                continue
-            break
-
+        await self._grow_window_around(offset, margin=MIN_QUEUE_GAP, total=total)
         selected_track = await self.track(offset)
         self._selected_offset = offset
         if selected_track.play_queue_item_id is not None:
@@ -153,21 +140,21 @@ class PlayQueue:
         if not (0 <= offset < total):
             raise ValueError(f"Queue offset {offset} out of range [0, {total})")
 
-        while True:
-            last_offset = self.last_offset
-            if last_offset is not None and offset > last_offset:
-                if not await self.more(after=True):
-                    raise IndexError(f"play queue cannot move forward to offset {offset}; last_offset={last_offset}")
-                continue
-            if self.start_offset is not None and offset < self.start_offset:
-                if not await self.more(after=False):
-                    raise IndexError(
-                        f"play queue cannot move backward to offset {offset}; start_offset={self.start_offset}"
-                    )
-                continue
-            break
-
+        if not await self._grow_window_around(offset, margin=0, total=total):
+            raise IndexError(f"play queue cannot reach offset {offset}; loaded {self.start_offset}-{self.last_offset}")
         return self.tracks[offset - (self.start_offset or 0)]
+
+    async def _grow_window_around(self, offset: int, *, margin: int, total: int | float) -> bool:
+        while True:
+            last_offset, start_offset = self.last_offset, self.start_offset
+            if last_offset is not None and offset > last_offset - margin and last_offset + 1 < total:
+                after = True
+            elif start_offset is not None and offset < start_offset + margin and start_offset > 0:
+                after = False
+            else:
+                return True
+            if not await self.more(after=after):
+                return False
 
     async def selected_track(self) -> PlexTrack:
         return await self.track(await self.selected_offset())

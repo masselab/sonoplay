@@ -415,6 +415,25 @@ class VirtualDlnaDevice:
 
         return TransportInfo(state=state_val)
 
+    async def get_renderer_transport_info(self) -> TransportInfo | None:
+        resolved, _ = await self._resolve_members()
+        states: list[str] = []
+        for device in self._filter_active_devices(resolved):
+            try:
+                info = await device.get_transport_info()
+            except Exception:
+                continue
+            if info is not None and info.state:
+                states.append(info.state.upper())
+        return TransportInfo(state=self._least_settled_member_state(states)) if states else None
+
+    @staticmethod
+    def _least_settled_member_state(states: list[str]) -> str:
+        for state in (TransportState.PLAYING, TransportState.TRANSITIONING, TransportState.PAUSED_PLAYBACK):
+            if state in states:
+                return state
+        return states[0]
+
     async def get_position_info(self, client: aiohttp.ClientSession | None = None) -> PositionInfo | None:
         if self._must_hide_members_solo_playback_from_group_stats:
             return PositionInfo(track_uri="", elapsed=timedelta(0), track_duration=timedelta(0))

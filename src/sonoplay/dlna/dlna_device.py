@@ -586,6 +586,8 @@ class DlnaDevice:
         body = await self.action("GetTransportInfo", client=client)
         return TransportInfo.from_soap(body) if body is not None else None
 
+    get_renderer_transport_info = get_transport_info
+
     async def get_position_info(self, client: aiohttp.ClientSession | None = None) -> PositionInfo | None:
         body = await self.action("GetPositionInfo", client=client)
         return PositionInfo.from_soap(body) if body is not None else None

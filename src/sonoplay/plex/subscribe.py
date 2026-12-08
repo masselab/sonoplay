@@ -49,6 +49,10 @@ TIMELINE_PLAYING = (
 )
 
 
+def with_command_id(timeline: str, command_id: int) -> str:
+    return timeline.replace("{command_id}", str(command_id))
+
+
 def format_timeline_state(state: AdapterStateDict) -> str:
     payload = dict(state)
     payload["itemType"] = "music"
@@ -349,7 +353,7 @@ class Subscriber:
     async def send(self, msg: str, device: DlnaDevice | VirtualDlnaDevice) -> None:
         if time.monotonic() < self._backoff_until:
             return
-        msg = msg.format(command_id=self.command_id)
+        msg = with_command_id(msg, self.command_id)
         try:
             async with http_session().post(
                 self.url,

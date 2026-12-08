@@ -1149,11 +1149,13 @@ class PlexDlnaAdapter:
                 return
         hosts = dict.fromkeys(host for host in (settings.host_ip, settings.extra_connection_host) if host)
         conn = [("Connection[][uri]", f"http://{host}:{settings.http_port}") for host in hosts]
-        await http_session().put(
+        async with http_session().put(
             f"https://plex.tv/devices/{self.dlna.uuid}?X-Plex-Token={self.plex_bind_token}",
             data=conn,
             headers=pms_header(self.dlna),
-        )
+        ) as response:
+            if not response.ok:
+                logger.warning("plex.tv rejected connection update for %s: HTTP %s", self.dlna.name, response.status)
 
     def update_state(self, event: TransportChangeEvent) -> None:
         if event.is_empty:

@@ -141,6 +141,7 @@ async def link_device(
 
     if relink:
         settings.set_token_for_uuid(uuid, None)
+        adapter.plex_bind_token = None
         pin_login.clear_pin_cache(uuid)
         pin, new_pin_id = await pin_login.get_pin(device)
         await adapter.update_plex_tv_connection()
@@ -151,6 +152,7 @@ async def link_device(
         token = await pin_login.check_pin(pin_id, device)
         if token:
             settings.set_token_for_uuid(uuid, token)
+            adapter.plex_bind_token = token
             pin_login.clear_pin_cache(uuid)
             await adapter.update_plex_tv_connection()
             logger.info(f"Device linked to Plex: {device.name} ({uuid})")

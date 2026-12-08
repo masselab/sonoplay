@@ -1,3 +1,4 @@
+from contextlib import suppress
 from datetime import UTC, datetime
 import logging
 from typing import NoReturn
@@ -259,9 +260,8 @@ async def api_devices(request: Request) -> ApiDevicesResponseDict:
         }
 
         if not device_data["binded"]:
-            pin, pin_id = await pin_login.get_pin(d)
-            device_data["pin"] = pin
-            device_data["pin_id"] = pin_id
+            with suppress(Exception):
+                device_data["pin"], device_data["pin_id"] = await pin_login.get_pin(d)
 
         devices_list.append(device_data)
 

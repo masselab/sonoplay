@@ -216,11 +216,14 @@ class SubscribeManager:
                 try:
                     res.raise_for_status()
                 except Exception as e:
+                    self.last_server_notify_state.pop(device.uuid, None)
                     body = await res.text()
                     logger.error("notify server error: %s, %s, %s", e, body, params)
         except TimeoutError:
+            self.last_server_notify_state.pop(device.uuid, None)
             logger.debug("notify server timeout for %s", device.name)
         except Exception as e:
+            self.last_server_notify_state.pop(device.uuid, None)
             logger.warning("notify server failed for %s: %s", device.name, e)
 
     async def notify(self) -> None:

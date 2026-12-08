@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Awaitable
+from concurrent.futures import Future
 from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -56,7 +57,6 @@ class DlnaState:
         self._check_all_next_loop = False
         self.looping_wait_event: asyncio.Event | None = None
         self.last_access_time = datetime.now(UTC)
-        self.start_looping()
 
     def start_looping(self) -> None:
         if self._closed:
@@ -365,7 +365,14 @@ class DlnaState:
         if current_thread() == self.looping_thread:
             loop_obj.create_task(self.update_in_thread(state=state, uri=uri, elapsed=elapsed))
         else:
-            asyncio.run_coroutine_threadsafe(self.update_in_thread(state=state, uri=uri, elapsed=elapsed), loop_obj)
+            future = asyncio.run_coroutine_threadsafe(
+                self.update_in_thread(state=state, uri=uri, elapsed=elapsed), loop_obj
+            )
+            future.add_done_callback(self._log_failed_update)
+
+    def _log_failed_update(self, future: Future[None]) -> None:
+        if not future.cancelled() and future.exception() is not None:
+            logger.warning("%s state update failed: %r", self.dlna.name, future.exception())
 
     async def update_in_thread(
         self,

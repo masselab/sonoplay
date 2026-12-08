@@ -214,6 +214,7 @@ class PlexDlnaAdapter:
     PLAYING_AFTER_LOAD_POLL_SECONDS = 0.1
     RESUME_OFFSET_TOLERANCE_MS = 2000
     PAUSE_RETRY_SECONDS = 2.0
+    PREV_RESTARTS_TRACK_AFTER_MS = 5000
 
     def __init__(self, dlna: "DlnaDevice | VirtualDlnaDevice", query: QueryParams | None = None) -> None:
         logger.info("init adapter for %s in thread %s", dlna, current_thread().name)
@@ -254,6 +255,7 @@ class PlexDlnaAdapter:
         self._transport_cancel_requested = False
         self._user_resumed_during_load = False
         self._user_seeked_during_load = False
+        self._pause_once_loaded = False
         self._last_operation_finish_time: float | None = None
         self._post_operation_protection_window = 2.0
         self._last_finished_target_uri: str | None = None
@@ -266,6 +268,7 @@ class PlexDlnaAdapter:
         self._volume_lock: asyncio.Lock | None = None
         self._pending_volume: int | None = None
         self._plex_tv_task: asyncio.Task[None] | None = None
+        self.state.start_looping()
 
     async def _with_no_notice(self, coro: Awaitable[None]) -> None:
         self.no_notice = True
@@ -831,6 +834,7 @@ class PlexDlnaAdapter:
 
         async with self._transport_lock:
             self._transport_cancel_requested = False
+            self._pause_once_loaded = False
             url = queue.url_for_track(track, force_transcode=needs_transcode)
             metadata = queue.metadata_for_track(track, url, force_transcode=needs_transcode)
             operation_id = self._start_transport_operation(url)
@@ -843,9 +847,7 @@ class PlexDlnaAdapter:
                     if attempt > 1:
                         logger.debug("%s retrying transport load attempt %d for %s", self.dlna.name, attempt, url)
                         self._reset_active_operation_tracking()
-                    loaded = await self._issue_transport_commands(
-                        url, metadata, offset=offset if attempt == 1 else 0, paused=paused
-                    )
+                    loaded = await self._issue_transport_commands(url, metadata, offset=offset, paused=paused)
                     if not loaded:
                         break
                     settled = await self._await_transport_settle(operation_id)
@@ -858,7 +860,10 @@ class PlexDlnaAdapter:
                                 "%s transport load timed out after %d attempts for %s", self.dlna.name, attempt, url
                             )
                         break
+                if self._pause_once_loaded and not paused and not self._transport_cancel_requested:
+                    await self._try_while_loading("Pause", self.dlna.pause())
             finally:
+                self._pause_once_loaded = False
                 self._finish_transport_operation(operation_id)
             self.current_track_info = track
 
@@ -971,6 +976,8 @@ class PlexDlnaAdapter:
 
     async def play(self) -> None:
         self._user_resumed_during_load = True
+        self._pause_once_loaded = False
+        self._active_operation_target_paused = False
         await self.dlna.play()
         self.state.check_all_next_loop = True
 
@@ -1005,16 +1012,20 @@ class PlexDlnaAdapter:
             settle_event.set()
 
     async def pause(self) -> None:
-        if self.state.state == TransportState.PLAYING:
+        if self._active_operation_id:
+            self._active_operation_target_paused = True
+            self._pause_once_loaded = True
+        elif self.state.state == TransportState.PLAYING:
             await self.dlna.pause()
         self.state.update(state=TransportState.PAUSED_PLAYBACK)
         self.state.check_all_next_loop = True
 
     async def prev(self) -> None:
-        if self.state.elapsed <= 5 * 1000:
-            await self.next(revert=True)
-        else:
+        on_first_track = self.queue is not None and await self.queue.selected_offset() == 0
+        if self.state.elapsed > self.PREV_RESTARTS_TRACK_AFTER_MS or on_first_track:
             await self.seek(0)
+            return
+        await self.next(revert=True)
 
     async def next(self, revert: bool = False) -> None:
         queue = self.queue
@@ -1073,8 +1084,10 @@ class PlexDlnaAdapter:
     async def skip_to_track(self, key: str) -> None:
         if self.queue is None:
             return
+        if not await self.queue.select_track_key(key):
+            logger.warning("%s skipTo %s: track not in the loaded play queue", self.dlna.name, key)
+            return
         self.state.update(state=TransportState.TRANSITIONING)
-        await self.queue.select_track_key(key)
         await self.play_selected_queue_item()
 
     async def seek(self, offset: int) -> None:

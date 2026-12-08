@@ -112,24 +112,10 @@ def extract_value(value: XmlValue) -> str | None:
     return None
 
 
-def _extract_time_value(value: XmlValue) -> str:
-    return extract_value(value) or "00:00:00"
-
-
 def parse_timedelta(value: XmlValue) -> timedelta:
-    s = _extract_time_value(value)
-    if not s or s in ("NOT_IMPLEMENTED", "None"):
-        return timedelta(0)
+    hours_minutes_seconds_without_fraction = (extract_value(value) or "").partition(".")[0]
     try:
-        t = datetime.strptime(s, "%H:%M:%S")
+        t = datetime.strptime(hours_minutes_seconds_without_fraction, "%H:%M:%S")
     except ValueError:
-        if "." in s:
-            base, _, _ = s.partition(".")
-            try:
-                t = datetime.strptime(base, "%H:%M:%S")
-            except ValueError:
-                return timedelta(0)
-        else:
-            return timedelta(0)
-    delta = timedelta(hours=t.hour, minutes=t.minute, seconds=t.second)
-    return delta
+        return timedelta(0)
+    return timedelta(hours=t.hour, minutes=t.minute, seconds=t.second)

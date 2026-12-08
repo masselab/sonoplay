@@ -10,7 +10,6 @@ from sonoplay.core.http import http_session
 from sonoplay.dlna.device_events import on_device_disconnected
 from sonoplay.dlna.dlna_device import DlnaDevice, devices
 from sonoplay.dlna.registry import get_device_by_uuid
-from sonoplay.dlna.transport_state import TransportState
 from sonoplay.dlna.virtual.devices import VirtualDlnaDevice
 from sonoplay.dlna.virtual.registry import list_virtual_devices
 from sonoplay.plex.adapters import AdapterStateDict, adapter_by_device, adapters
@@ -79,19 +78,11 @@ class SubscribeManager:
         ttl = timedelta(seconds=self.subscriber_ttl_seconds)
         removed_count = 0
 
-        for target_uuid in list(self.subscribers.keys()):
-            subs = self.subscribers.get(target_uuid, [])
-            stale = []
-            for sub in subs:
-                last_seen = sub.last_seen
-                if last_seen is None or (now - last_seen) > ttl:
-                    stale.append(sub)
-
-            for sub in stale:
-                subs.remove(sub)
-                removed_count += 1
-
-            if len(subs) == 0:
+        for target_uuid, subs in list(self.subscribers.items()):
+            fresh = [sub for sub in subs if now - sub.last_seen <= ttl]
+            removed_count += len(subs) - len(fresh)
+            subs[:] = fresh
+            if not subs:
                 del self.subscribers[target_uuid]
                 self._stop_idle_dlna_subscription(target_uuid)
 
@@ -136,10 +127,7 @@ class SubscribeManager:
                 logger.info("Cleaned up %d stale subscriber(s)", removed)
 
     def get_subscriber(self, target_uuid: str, client_uuid: str) -> "Subscriber | None":
-        s = [s for s in self.subscribers.get(target_uuid, []) if s.uuid == client_uuid]
-        if len(s) > 0:
-            return s[0]
-        return None
+        return next((s for s in self.subscribers.get(target_uuid, []) if s.uuid == client_uuid), None)
 
     def update_command_id(self, target_uuid: str, client_uuid: str, command_id: int) -> None:
         s = self.get_subscriber(target_uuid, client_uuid)
@@ -179,9 +167,12 @@ class SubscribeManager:
     def stop(self) -> None:
         self.running = False
 
+    @staticmethod
+    def _all_devices() -> list[DlnaDevice | VirtualDlnaDevice]:
+        return [*devices, *list_virtual_devices()]
+
     async def notify_server(self) -> None:
-        target_devices: list[DlnaDevice | VirtualDlnaDevice] = list(devices)
-        target_devices.extend(list_virtual_devices())
+        target_devices = self._all_devices()
         results = await asyncio.gather(
             *[self.notify_server_device(device) for device in target_devices],
             return_exceptions=True,
@@ -195,43 +186,39 @@ class SubscribeManager:
         if len(subs) == 0 and not force:
             return
         adapter = await adapter_by_device(device)
-        if adapter.plex_lib is None or adapter.queue is None:
+        if adapter.queue is None:
             return
         if adapter.no_notice and not force:
             logger.debug("ignore sub notice for server")
             return
-        if adapter.plex_state is None:
-            return
-        if self.last_server_notify_state.get(device.uuid) == adapter.plex_state == PlexPlayState.STOPPED and not force:
+        last_state = self.last_server_notify_state.get(device.uuid)
+        if adapter.plex_state is None or (not force and last_state == adapter.plex_state == PlexPlayState.STOPPED):
             return
         self.last_server_notify_state[device.uuid] = adapter.plex_state
-        pms_state = await adapter.get_pms_state()
-        if not pms_state or pms_state.get("state", None) is None:
+        params = await adapter.get_pms_state()
+        if "state" not in params:
             return
-        params: dict[str, str | int] = {k: v for k, v in pms_state.items() if isinstance(v, (str, int))}
         params.update(pms_header(device))
         timeline_url = adapter.plex_lib.get_timeline()
         try:
             async with http_session().get(timeline_url, params=params) as res:
-                try:
-                    res.raise_for_status()
-                except Exception as e:
-                    self.last_server_notify_state.pop(device.uuid, None)
+                if not res.ok:
+                    self._let_next_session_report_first_stopped(device.uuid)
                     body = await res.text()
-                    logger.error("notify server error: %s, %s, %s", e, body, params)
+                    logger.error("notify server error: %s %s, %s, %s", res.status, res.reason, body, params)
         except TimeoutError:
-            self.last_server_notify_state.pop(device.uuid, None)
+            self._let_next_session_report_first_stopped(device.uuid)
             logger.debug("notify server timeout for %s", device.name)
         except Exception as e:
-            self.last_server_notify_state.pop(device.uuid, None)
+            self._let_next_session_report_first_stopped(device.uuid)
             logger.warning("notify server failed for %s: %s", device.name, e)
 
     async def notify(self) -> None:
         await self.notify_server()
-        target_devices: list[DlnaDevice | VirtualDlnaDevice] = list(devices)
-        target_devices.extend(list_virtual_devices())
-        tasks = [self.notify_device(device) for device in target_devices]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        target_devices = self._all_devices()
+        results = await asyncio.gather(
+            *[self.notify_device(device) for device in target_devices], return_exceptions=True
+        )
         for device, result in zip(target_devices, results, strict=True):
             if isinstance(result, BaseException):
                 logger.warning("notify device failed for %s: %s", device.name, result)
@@ -240,14 +227,8 @@ class SubscribeManager:
         adapter = await adapter_by_device(device)
         if adapter.no_notice:
             return None
-        transitioning = adapter.queue is not None and adapter.is_changing_track
-        if not transitioning and (
-            adapter.state.state in (TransportState.STOPPED, TransportState.NO_MEDIA_PRESENT, None)
-            or adapter.queue is None
-        ):
-            return TIMELINE_STOPPED
         state = await adapter.get_state()
-        if not state or state.get("state", None) is None:
+        if not state or state.get("state") is None:
             return TIMELINE_STOPPED
         return format_timeline_state(state)
 
@@ -281,33 +262,31 @@ class SubscribeManager:
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
 
+    async def _subscribed_devices_pruning_unknown(self) -> list[DlnaDevice | VirtualDlnaDevice]:
+        found: list[DlnaDevice | VirtualDlnaDevice] = []
+        for target_uuid, subs in list(self.subscribers.items()):
+            if not subs:
+                continue
+            device = await get_device_by_uuid(target_uuid)
+            if device is None:
+                self.subscribers.pop(target_uuid, None)
+            else:
+                found.append(device)
+        return found
+
     async def start(self) -> None:
         await self.notify()
         while self.running:
             await asyncio.sleep(settings.plex_notify_interval)
             wait_timeout = settings.plex_notify_interval * 10
             try:
-                target_devices = []
-                none_uuids = []
-                for u, subs in list(self.subscribers.items()):
-                    if subs:
-                        d = await get_device_by_uuid(u)
-                        if d is not None:
-                            target_devices.append(d)
-                        else:
-                            none_uuids.append(u)
-                for u in none_uuids:
-                    if u in self.subscribers:
-                        del self.subscribers[u]
-                if len(target_devices) == 0:
+                target_devices = await self._subscribed_devices_pruning_unknown()
+                if not target_devices:
                     continue
-                wait_tasks = []
-                for device in target_devices:
-                    adapter = await adapter_by_device(device)
-                    wait_tasks.append(asyncio.create_task(adapter.wait_for_event()))
-                done, pending = await asyncio.wait(
-                    wait_tasks, timeout=wait_timeout, return_when=asyncio.FIRST_COMPLETED
-                )
+                wait_tasks = [
+                    asyncio.create_task((await adapter_by_device(device)).wait_for_event()) for device in target_devices
+                ]
+                _, pending = await asyncio.wait(wait_tasks, timeout=wait_timeout, return_when=asyncio.FIRST_COMPLETED)
                 await self._cancel_leftover_event_waiters(pending)
             except Exception:
                 logger.exception("subscribe loop failed while waiting for device events")

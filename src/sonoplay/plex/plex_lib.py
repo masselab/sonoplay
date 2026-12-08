@@ -54,43 +54,27 @@ class PlexLib:
         self.client_identifier = query.get("clientIdentifier", self.client_identifier)
 
     def request_headers(self, *, accept_json: bool = False) -> dict[str, str]:
-        headers = {}
-        if accept_json:
-            headers["Accept"] = "application/json"
-        client_identifier = self.client_identifier or (self.device.uuid if self.device else None) or self.machine_id
-        if client_identifier:
-            headers["X-Plex-Client-Identifier"] = client_identifier
-        product = settings.product
-        if product:
-            headers.setdefault("X-Plex-Product", product)
-        version = settings.version
-        if version:
-            headers.setdefault("X-Plex-Version", version)
-        platform = settings.platform
-        if platform:
-            headers.setdefault("X-Plex-Platform", platform)
-        platform_version = settings.platform_version
-        if platform_version:
-            headers.setdefault("X-Plex-Platform-Version", platform_version)
-        device_name = (self.device.name if self.device else None) or settings.client_device_name or product
-        if device_name:
-            headers.setdefault("X-Plex-Device-Name", device_name)
+        device = self.device
         descriptor = (
             settings.client_model
-            or (self.device.model if self.device else None)
-            or (self.device.name if self.device else None)
-            or product
+            or (device.model if device else None)
+            or (device.name if device else None)
+            or settings.product
         )
-        device_header = settings.client_device or descriptor
-        if device_header:
-            headers.setdefault("X-Plex-Device", device_header)
-        if descriptor:
-            headers.setdefault("X-Plex-Model", descriptor)
-        client_profile = settings.client_profile
-        if client_profile:
-            headers.setdefault("X-Plex-Client-Profile-Name", client_profile)
-        headers.setdefault("X-Plex-Provides", "player,pubsub-player")
-        return headers
+        candidates: dict[str, str | None] = {
+            "Accept": "application/json" if accept_json else None,
+            "X-Plex-Client-Identifier": self.client_identifier or (device.uuid if device else None) or self.machine_id,
+            "X-Plex-Product": settings.product,
+            "X-Plex-Version": settings.version,
+            "X-Plex-Platform": settings.platform,
+            "X-Plex-Platform-Version": settings.platform_version,
+            "X-Plex-Device-Name": (device.name if device else None) or settings.client_device_name or settings.product,
+            "X-Plex-Device": settings.client_device or descriptor,
+            "X-Plex-Model": descriptor,
+            "X-Plex-Client-Profile-Name": settings.client_profile,
+            "X-Plex-Provides": "player,pubsub-player",
+        }
+        return {name: value for name, value in candidates.items() if value}
 
     def get_info(self) -> PlexLibInfoDict:
         return {

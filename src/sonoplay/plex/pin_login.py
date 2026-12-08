@@ -30,12 +30,7 @@ PIN_CACHE_DURATION = timedelta(minutes=15)
 
 def cleanup_expired_pins() -> int:
     now = datetime.now(UTC)
-    expired_uuids = []
-
-    for uuid, cached in _pin_cache.items():
-        if cached.expires <= now:
-            expired_uuids.append(uuid)
-
+    expired_uuids = [uuid for uuid, cached in _pin_cache.items() if cached.expires <= now]
     for uuid in expired_uuids:
         del _pin_cache[uuid]
 
@@ -98,8 +93,7 @@ async def get_pin(device: PlexDeviceLike) -> tuple[str, str]:
 
 
 def clear_pin_cache(uuid: str) -> None:
-    if uuid in _pin_cache:
-        del _pin_cache[uuid]
+    _pin_cache.pop(uuid, None)
 
 
 async def check_pin(pin_id: str | int, device: PlexDeviceLike) -> str | None:

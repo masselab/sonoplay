@@ -87,11 +87,12 @@ class SsdpDiscoveryProtocol(asyncio.DatagramProtocol):
     @override
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
         try:
-            info = [a.split(":", 1) for a in data.decode("UTF-8").split("\r\n")[1:]]
-            device = dict([(a[0].strip().lower(), a[1].strip()) for a in info if len(a) >= 2])
-        except (UnicodeDecodeError, ValueError) as e:
+            header_lines = data.decode("UTF-8").split("\r\n")[1:]
+        except UnicodeDecodeError as e:
             logger.debug("SSDP parse error from %s: %s", addr, e)
             return
+        headers = (line.partition(":") for line in header_lines)
+        device = {name.strip().lower(): value.strip() for name, separator, value in headers if separator}
         location = device.get("location")
         if not location:
             return
@@ -108,6 +109,11 @@ class SsdpDiscoveryProtocol(asyncio.DatagramProtocol):
         self.transport = None
 
 
+def _join_ssdp_multicast_group(sock: socket.socket, interface_ip: str) -> None:
+    membership = socket.inet_aton(SSDP_BROADCAST_ADDR) + socket.inet_aton(interface_ip)
+    sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, membership)
+
+
 def get_protocol(discover: "DlnaDiscover") -> Callable[[], SsdpDiscoveryProtocol]:
     return partial(SsdpDiscoveryProtocol, discover)
 
@@ -122,16 +128,12 @@ class DlnaDiscover:
 
     def _cleanup_recently_seen(self) -> None:
         now = time.time()
-        expired = [
-            loc for loc, ts in self._recently_seen_locations.items() if (now - ts) >= RECENTLY_SEEN_THROTTLE_SECS * 2
-        ]
-        for loc in expired:
-            del self._recently_seen_locations[loc]
+        self._recently_seen_locations = {
+            loc: ts for loc, ts in self._recently_seen_locations.items() if (now - ts) < RECENTLY_SEEN_THROTTLE_SECS * 2
+        }
 
     async def on_new_device(self, location_url: str | None) -> None:
-        if not location_url:
-            return
-        if location_url in self._pending_locations:
+        if not location_url or location_url in self._pending_locations:
             return
         now = time.time()
         last_seen = self._recently_seen_locations.get(location_url)
@@ -160,23 +162,14 @@ class DlnaDiscover:
 
         local_ip = guess_local_ip()
         try:
-            if local_ip != "0.0.0.0":
-                self.socket.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(local_ip))
-                self.socket.setsockopt(
-                    socket.IPPROTO_IP,
-                    socket.IP_ADD_MEMBERSHIP,
-                    socket.inet_aton(SSDP_BROADCAST_ADDR) + socket.inet_aton(local_ip),
-                )
-                logger.info("dlna discover using local ip %s", local_ip)
-            else:
+            if local_ip == "0.0.0.0":
                 raise ValueError("no routable local ip detected")
+            self.socket.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(local_ip))
+            _join_ssdp_multicast_group(self.socket, local_ip)
+            logger.info("dlna discover using local ip %s", local_ip)
         except Exception as e:
             logger.warning("dlna discover set iface failed %s: %s", local_ip, e)
-            self.socket.setsockopt(
-                socket.IPPROTO_IP,
-                socket.IP_ADD_MEMBERSHIP,
-                socket.inet_aton(SSDP_BROADCAST_ADDR) + socket.inet_aton("0.0.0.0"),
-            )
+            _join_ssdp_multicast_group(self.socket, "0.0.0.0")
 
         self.socket.setblocking(False)
 
@@ -191,7 +184,7 @@ class DlnaDiscover:
             await asyncio.sleep(30)
 
     async def discover(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
-        if settings.location_url is not None and len(settings.location_url) > 0:
+        if settings.location_url:
             spawn(self._location_url_retry_loop(), name="location_url_retry")
             return
         self.init_socket()

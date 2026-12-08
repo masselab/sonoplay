@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -10,6 +11,7 @@ import uuid
 from pydantic import Strict, TypeAdapter, with_config
 
 from sonoplay.dlna.dlna_device import DlnaDevice
+from sonoplay.dlna.xml import XmlElement
 from sonoplay.settings import quarantine_corrupt_file, settings
 from sonoplay.settings.datastore import WRITTEN_BY_US, JsonValue, validate_keeping_valid_fields
 
@@ -58,6 +60,9 @@ class VirtualDeviceDefDict(TypedDict):
     member_capabilities: dict[str, MemberCapabilityDict]
 
 
+_FINGERPRINTED_DESCRIPTION_KEYS = ("X_DLNACAP", "X_DLNADOC", "modelName", "modelDescription")
+
+
 def now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -103,45 +108,43 @@ async def read_store() -> list[VirtualDeviceDefinition]:
         return []
 
     def _read() -> list[VirtualDeviceDefinition]:
-        try:
-            with path.open("r", encoding="utf-8") as fh:
-                loaded: JsonValue = json.load(fh)
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            quarantine_corrupt_file(path)
-            return []
+        loaded: JsonValue = None
+        with suppress(json.JSONDecodeError, UnicodeDecodeError), path.open("r", encoding="utf-8") as fh:
+            loaded = json.load(fh)
         if not isinstance(loaded, list):
             quarantine_corrupt_file(path)
             return []
-        definitions: list[VirtualDeviceDefinition] = []
-        for position, entry in enumerate(loaded):
-            definition = validate_keeping_valid_fields(_definition_adapter, entry, f"virtual device #{position}")
-            if definition is not None:
-                definitions.append(definition)
-        return definitions
+        validated = (
+            validate_keeping_valid_fields(_definition_adapter, entry, f"virtual device #{position}")
+            for position, entry in enumerate(loaded)
+        )
+        return [definition for definition in validated if definition is not None]
 
     return await asyncio.to_thread(_read)
 
 
-def capability_signature(device: "DlnaDevice") -> str:
-    services = sorted(device.services.keys())
-    volume_info = {
-        "min": device.volume_min,
-        "max": device.volume_max,
-        "step": device.volume_step,
+def volume_meta(device: "DlnaDevice") -> VolumeMetaDict:
+    return {"min": device.volume_min, "max": device.volume_max, "step": device.volume_step}
+
+
+def member_snapshot(device: "DlnaDevice") -> MemberSnapshotDict:
+    return {
+        "name": device.name,
+        "ip": device.ip,
+        "model": device.model,
+        "capabilities_hash": capability_signature(device),
     }
-    model = device.model
-    info = device.info
-    extra = {}
-    if info is not None:
-        device_block = info.get("device", {})
-        if isinstance(device_block, dict):
-            for key in ("X_DLNACAP", "X_DLNADOC", "modelName", "modelDescription"):
-                if key in device_block:
-                    extra[key] = device_block[key]
+
+
+def capability_signature(device: "DlnaDevice") -> str:
+    device_block = device.info.get("device", {}) if device.info is not None else {}
+    extra: XmlElement = {}
+    if isinstance(device_block, dict):
+        extra = {key: device_block[key] for key in _FINGERPRINTED_DESCRIPTION_KEYS if key in device_block}
     fingerprint = {
-        "services": services,
-        "volume": volume_info,
-        "model": model,
+        "services": sorted(device.services.keys()),
+        "volume": volume_meta(device),
+        "model": device.model,
         "extra": extra,
     }
     serialized = json.dumps(fingerprint, sort_keys=True, default=str)

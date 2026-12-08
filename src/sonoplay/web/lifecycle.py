@@ -18,7 +18,6 @@ from sonoplay.dlna.dlna_device import (
     devices,
     get_device_data,
 )
-from sonoplay.dlna.virtual.devices import VirtualDlnaDevice
 from sonoplay.dlna.virtual.registry import (
     list_virtual_devices,
     load_virtual_devices,
@@ -48,36 +47,38 @@ _DISCOVERY_ERROR_TTL = 600
 _discovery_errors: OrderedDict[str, tuple[int, float]] = OrderedDict()
 
 
+def _log_rejected_device_once_per_ttl(location_url: str, exc: Exception) -> None:
+    message = str(exc) or exc.__class__.__name__
+    signature = hash((type(exc), message))
+    now = time.monotonic()
+    previous_signature, last_logged = _discovery_errors.get(location_url, (None, 0))
+    same_rejection_logged_on_recent_ssdp_announcement = (
+        previous_signature == signature and now - last_logged < _DISCOVERY_ERROR_TTL
+    )
+    if not same_rejection_logged_on_recent_ssdp_announcement:
+        not_a_renderer = isinstance(exc, NotARendererError)
+        logger.log(
+            logging.INFO if not_a_renderer else logging.WARNING,
+            "ignoring UPnP device at %s: %s" if not_a_renderer else "failed to init dlna device from %s: %s",
+            location_url,
+            message,
+        )
+        last_logged = now
+    _discovery_errors[location_url] = (signature, last_logged)
+    _discovery_errors.move_to_end(location_url)
+    if len(_discovery_errors) > _DISCOVERY_ERROR_LIMIT:
+        _discovery_errors.popitem(last=False)
+
+
 async def on_new_dlna_device(location_url: str) -> None:
     logger.debug("got new dlna device location url %s", location_url)
-    for d in devices:
-        if d.location_url == location_url:
-            return
+    if any(known.location_url == location_url for known in devices):
+        return
     device = DlnaDevice(location_url)
     try:
         await device.get_data()
     except Exception as exc:
-        message = str(exc) or exc.__class__.__name__
-        signature = hash((type(exc), message))
-        now = time.monotonic()
-        previous_signature, last_logged = _discovery_errors.get(location_url, (None, 0))
-        same_rejection_logged_on_recent_ssdp_announcement = (
-            previous_signature == signature and now - last_logged < _DISCOVERY_ERROR_TTL
-        )
-        if not same_rejection_logged_on_recent_ssdp_announcement:
-            logger.log(
-                logging.INFO if isinstance(exc, NotARendererError) else logging.WARNING,
-                "ignoring UPnP device at %s: %s"
-                if isinstance(exc, NotARendererError)
-                else "failed to init dlna device from %s: %s",
-                location_url,
-                message,
-            )
-            last_logged = now
-        _discovery_errors[location_url] = (signature, last_logged)
-        _discovery_errors.move_to_end(location_url)
-        if len(_discovery_errors) > _DISCOVERY_ERROR_LIMIT:
-            _discovery_errors.popitem(last=False)
+        _log_rejected_device_once_per_ttl(location_url, exc)
         return
     _discovery_errors.pop(location_url, None)
     known = next((existing for existing in devices if existing.uuid == device.uuid), None)
@@ -118,39 +119,31 @@ async def _answers_at_its_location(device: DlnaDevice) -> bool:
 dlna_discover = DlnaDiscover(on_new_dlna_device)
 
 
+def _is_loopback(host: str) -> bool:
+    return host.startswith("127.") or host == "0.0.0.0"
+
+
 async def guess_host_ip(request: Request) -> None:
     if settings.host_ip not in (None, "0.0.0.0"):
         return
     host = request.url.hostname or ""
-    if host.startswith("127.") or host == "0.0.0.0":
-        client_host = request.client.host if request.client else ""
-        if client_host and not client_host.startswith("127.") and client_host != "0.0.0.0":
-            host = client_host
-        else:
+    if _is_loopback(host):
+        host = request.client.host if request.client else ""
+        if not host or _is_loopback(host):
             return
     settings.host_ip = host
     logger.info("guessed host ip %s", settings.host_ip)
-    target_devices: list[DlnaDevice | VirtualDlnaDevice] = list(devices)
-    target_devices.extend(list_virtual_devices())
-    for device in target_devices:
+    for device in [*devices, *list_virtual_devices()]:
         adapter = await adapter_by_device(device)
         spawn(adapter.update_plex_tv_connection(), name=f"plex.tv connection {device.name}")
 
 
 def apply_stored_audio_settings() -> None:
     stored = settings.datastore.get_audio_settings()
-    object.__setattr__(
-        settings, "audio_transcode_threshold_kbps", stored.get("bitrate_kbps") if stored.get("bitrate_kbps") else None
-    )
-    object.__setattr__(
-        settings,
-        "audio_transcode_max_sample_rate_hz",
-        stored.get("sample_rate_hz") if stored.get("sample_rate_hz") else None,
-    )
+    object.__setattr__(settings, "audio_transcode_threshold_kbps", stored["bitrate_kbps"] or None)
+    object.__setattr__(settings, "audio_transcode_max_sample_rate_hz", stored["sample_rate_hz"] or None)
     logger.info(
-        "audio settings loaded: bitrate=%s kbps, sample_rate=%s Hz",
-        stored.get("bitrate_kbps"),
-        stored.get("sample_rate_hz"),
+        "audio settings loaded: bitrate=%s kbps, sample_rate=%s Hz", stored["bitrate_kbps"], stored["sample_rate_hz"]
     )
 
 

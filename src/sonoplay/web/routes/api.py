@@ -1,14 +1,12 @@
-from contextlib import suppress
+from collections.abc import Generator
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 import logging
-from typing import NoReturn
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 
-from sonoplay.dlna.dlna_device import (
-    devices,
-)
+from sonoplay.dlna.dlna_device import DlnaDevice, devices
 from sonoplay.dlna.virtual.devices import VirtualDeviceSummaryDict
 from sonoplay.dlna.virtual.registry import (
     CapabilityMismatchError,
@@ -23,8 +21,8 @@ from sonoplay.dlna.virtual.registry import (
 )
 from sonoplay.plex import pin_login
 from sonoplay.plex.adapters import adapter_by_device
-from sonoplay.plex.now_playing import NowPlayingTrackDict, now_playing_track
 from sonoplay.plex.now_playing import artwork_urls as track_artwork_urls
+from sonoplay.plex.now_playing import now_playing_track
 from sonoplay.plex.subscribe import sub_man
 from sonoplay.settings import settings
 from sonoplay.version import VERSION
@@ -67,8 +65,11 @@ async def health() -> HealthResponseDict:
     }
 
 
-def _virtual_device_error_to_http(exc: Exception) -> NoReturn:
-    if isinstance(exc, CapabilityMismatchError):
+@contextmanager
+def _virtual_device_errors() -> Generator[None]:
+    try:
+        yield
+    except CapabilityMismatchError as exc:
         raise HTTPException(
             status_code=400,
             detail={
@@ -76,8 +77,8 @@ def _virtual_device_error_to_http(exc: Exception) -> NoReturn:
                 "message": str(exc),
                 "offending_members": exc.offending_members,
             },
-        )
-    if isinstance(exc, UnknownMemberError):
+        ) from exc
+    except UnknownMemberError as exc:
         raise HTTPException(
             status_code=404,
             detail={
@@ -85,10 +86,9 @@ def _virtual_device_error_to_http(exc: Exception) -> NoReturn:
                 "message": str(exc),
                 "member_uuid": exc.member_uuid,
             },
-        )
-    if isinstance(exc, VirtualDeviceError):
-        raise HTTPException(status_code=400, detail={"message": str(exc)})
-    raise exc
+        ) from exc
+    except VirtualDeviceError as exc:
+        raise HTTPException(status_code=400, detail={"message": str(exc)}) from exc
 
 
 @router.get("/api/virtual-devices")
@@ -183,12 +183,10 @@ async def api_update_audio_settings(payload: AudioSettingsUpdate) -> AudioSettin
 
 @router.post("/api/virtual-devices")
 async def api_create_virtual_device(payload: VirtualDeviceCreatePayload) -> VirtualDeviceSummaryDict:
-    try:
+    with _virtual_device_errors():
         summary = await create_virtual_device(payload.name, payload.member_uuids)
         logger.info("Virtual device created: %s (%s)", summary["name"], summary["uuid"])
-    except Exception as exc:
-        _virtual_device_error_to_http(exc)
-    return summary
+        return summary
 
 
 @router.put("/api/virtual-devices/{virtual_uuid}")
@@ -196,73 +194,52 @@ async def api_update_virtual_device(virtual_uuid: str, payload: VirtualDeviceUpd
     require_valid_uuid(virtual_uuid)
     if payload.name is None and payload.member_uuids is None:
         raise HTTPException(status_code=400, detail={"message": "No changes supplied"})
-    try:
-        summary = await update_virtual_device(
-            virtual_uuid,
-            name=payload.name,
-            member_uuids=payload.member_uuids,
-        )
-    except Exception as exc:
-        _virtual_device_error_to_http(exc)
-    return summary
+    with _virtual_device_errors():
+        return await update_virtual_device(virtual_uuid, name=payload.name, member_uuids=payload.member_uuids)
 
 
 @router.delete("/api/virtual-devices/{virtual_uuid}", status_code=204)
 async def api_delete_virtual_device(virtual_uuid: str) -> Response:
     require_valid_uuid(virtual_uuid)
-    try:
+    with _virtual_device_errors():
         await delete_virtual_device(virtual_uuid)
-        logger.info(f"Virtual device deleted: {virtual_uuid}")
-    except Exception as exc:
-        _virtual_device_error_to_http(exc)
+        logger.info("Virtual device deleted: %s", virtual_uuid)
     return Response(status_code=204)
+
+
+async def _device_entry(d: DlnaDevice) -> ApiDeviceEntryDict:
+    adapter = await adapter_by_device(d)
+    stats = adapter.stats_snapshot()
+    lib = adapter.plex_lib
+    track = adapter.current_track_info
+    plex_client: PlexClientInfoDict | None = (
+        {"protocol": lib.protocol, "address": lib.address, "port": lib.port, "machine_id": lib.machine_id}
+        if lib and lib.address
+        else None
+    )
+    entry: ApiDeviceEntryDict = {
+        "uuid": d.uuid,
+        "name": d.name,
+        "ip": d.ip,
+        "model": d.model,
+        "binded": adapter.plex_bind_token is not None,
+        "status": stats["status"],
+        "play_count": stats["play_count"],
+        "play_duration_ms": stats["play_duration_ms"],
+        "current_session_ms": stats["current_session_ms"],
+        "elapsed_ms": adapter.state.elapsed or 0,
+        "current_track": now_playing_track(track, lib) if track else None,
+        "artwork_urls": track_artwork_urls(track, lib) if track else [],
+        "plex_client": plex_client,
+    }
+    if not entry["binded"]:
+        with suppress(Exception):
+            entry["pin"], entry["pin_id"] = await pin_login.get_pin(d)
+    return entry
 
 
 @router.get("/api/devices")
 async def api_devices(request: Request) -> ApiDevicesResponseDict:
     await guess_host_ip(request)
-    devices_list: list[ApiDeviceEntryDict] = []
-
-    for d in devices:
-        adapter = await adapter_by_device(d)
-        stats = adapter.stats_snapshot()
-
-        current_track: NowPlayingTrackDict | None = None
-        artwork_urls: list[str] = []
-        plex_client: PlexClientInfoDict | None = None
-
-        if adapter.plex_lib and adapter.plex_lib.address:
-            plex_client = {
-                "protocol": adapter.plex_lib.protocol,
-                "address": adapter.plex_lib.address,
-                "port": adapter.plex_lib.port,
-                "machine_id": adapter.plex_lib.machine_id,
-            }
-
-        if adapter.current_track_info:
-            current_track = now_playing_track(adapter.current_track_info, adapter.plex_lib)
-            artwork_urls = track_artwork_urls(adapter.current_track_info, adapter.plex_lib)
-
-        device_data: ApiDeviceEntryDict = {
-            "uuid": d.uuid,
-            "name": d.name,
-            "ip": d.ip,
-            "model": d.model,
-            "binded": adapter.plex_bind_token is not None,
-            "status": stats["status"],
-            "play_count": stats["play_count"],
-            "play_duration_ms": stats["play_duration_ms"],
-            "current_session_ms": stats["current_session_ms"],
-            "elapsed_ms": adapter.state.elapsed or 0,
-            "current_track": current_track,
-            "artwork_urls": artwork_urls,
-            "plex_client": plex_client,
-        }
-
-        if not device_data["binded"]:
-            with suppress(Exception):
-                device_data["pin"], device_data["pin_id"] = await pin_login.get_pin(d)
-
-        devices_list.append(device_data)
-
+    devices_list = [await _device_entry(d) for d in devices]
     return {"devices": devices_list, "total_devices": len(devices_list)}

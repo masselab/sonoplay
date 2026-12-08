@@ -278,7 +278,7 @@ async def test_timeline_poll_caps_wait_and_touches_access_time(make_adapter: Ada
 
     with (
         patch("sonoplay.web.routes.player.guess_host_ip", AsyncMock()),
-        patch("sonoplay.web.routes.player.get_device_by_uuid", AsyncMock(return_value=adapter.dlna)),
+        patch("sonoplay.web.validation.get_device_by_uuid", AsyncMock(return_value=adapter.dlna)),
         patch("sonoplay.web.routes.player.adapter_by_device", AsyncMock(return_value=adapter)),
         patch("sonoplay.web.routes.player.sub_man.msg_for_device", AsyncMock(return_value=None)),
         patch("sonoplay.web.routes.player.sub_man.notify_server_device", AsyncMock()),

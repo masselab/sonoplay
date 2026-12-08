@@ -16,7 +16,6 @@ def _fake_dlna_device(uuid: str) -> MagicMock:
     dlna.volume_min = 0
     dlna.volume_max = 100
     dlna.volume_step = 1
-    dlna.get_subscribe_timeout = MagicMock(return_value=300)
     dlna.stop_subscribe = MagicMock()
     return dlna
 

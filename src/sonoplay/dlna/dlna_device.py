@@ -1,19 +1,14 @@
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from html import escape as xml_escape
 import logging
 import re
 import time
-import traceback
-from typing import TYPE_CHECKING
 from urllib.parse import urljoin, urlparse
 
 import aiohttp
 from aiohttp import ClientConnectionError, ClientConnectorError
-
-if TYPE_CHECKING:
-    pass
 
 from sonoplay.core.http import http_session
 from sonoplay.core.tasks import spawn_on
@@ -89,6 +84,11 @@ DLNA_DEVICE_NAMESPACE = "urn:schemas-dlna-org:device-1-0"
 BELKIN_WEMO_NONSTANDARD_DEVICE_NAMESPACE = "urn:Belkin:device-1-0"
 UPNP_DEVICE_NAMESPACE = "urn:schemas-upnp-org:device-1-0"
 ROOT_CLOSING_TAGS = ("</s:Envelope>", "</root>")
+SERVICE_TYPE_BY_LOWERCASE_PREFIX = {
+    "urn:schemas-upnp-org:service:avtransport:": UPNP_AVT_SERVICE_TYPE,
+    "urn:schemas-upnp-org:service:renderingcontrol:": UPNP_RC_SERVICE_TYPE,
+}
+RETRYABLE_CONTROL_ERRORS = (TimeoutError, ClientConnectionError)
 
 
 def _strip_http_headers_prepended_by_windows_upnp(xml: str) -> str:
@@ -172,6 +172,27 @@ def as_text(value: XmlValue, default: str | int | float | bool = "") -> str:
     return extracted if extracted is not None else str(default)
 
 
+def normalized_service_type(service_type: str) -> str:
+    lowered = service_type.lower()
+    for prefix, normalized in SERVICE_TYPE_BY_LOWERCASE_PREFIX.items():
+        if lowered.startswith(prefix):
+            return normalized
+    return service_type
+
+
+def device_tree(device_section: XmlElement) -> Iterator[XmlElement]:
+    yield device_section
+    for child in elements(device_section.get("deviceList"), "device"):
+        yield from device_tree(child)
+
+
+def describe_control_failure(error: Exception) -> str:
+    if isinstance(error, ServerErrorException):
+        return f"server error {error.status}"
+    kind = "timeout" if isinstance(error, TimeoutError) else "connection error"
+    return f"{kind}: {error}"
+
+
 class DlnaDeviceService:
     def __init__(self, service_dict: Mapping[str, XmlValue], device: "DlnaDevice") -> None:
         self.service_type = as_text(service_dict.get("serviceType"))
@@ -243,110 +264,104 @@ class DlnaDeviceService:
         data: Mapping[str, ActionFieldValue],
         client: aiohttp.ClientSession | None = None,
     ) -> XmlElement | None:
+        if client is None:
+            client = http_session()
+        payload = await self._payload_with_spec_defaults(action, data, client)
+        for attempt in range(1, MAX_RETRIES + 1):
+            try:
+                return await self._post_control(action, payload, client)
+            except (*RETRYABLE_CONTROL_ERRORS, ServerErrorException) as e:
+                if attempt == MAX_RETRIES:
+                    self._give_up_control(action, e)
+                    raise
+                logger.debug(
+                    "dlna %s %s %s (attempt %d/%d), retrying",
+                    self.device.name,
+                    action,
+                    describe_control_failure(e),
+                    attempt,
+                    MAX_RETRIES,
+                )
+                await asyncio.sleep(RETRY_DELAY_SECONDS)
+            except Exception as e:
+                logger.error(
+                    "dlna %s %s control error %s: %s",
+                    self.device.name,
+                    action,
+                    e.__class__.__name__,
+                    str(e),
+                    exc_info="different loop" in str(e),
+                )
+                raise
+        return None
+
+    async def _payload_with_spec_defaults(
+        self, action: str, data: Mapping[str, ActionFieldValue], client: aiohttp.ClientSession
+    ) -> str:
+        action_spec = await self.get_action_spec(action, client=client)
+        if action_spec is None:
+            raise Exception(f"No such action {action}, {self.service_type}")
+        payload_data: dict[str, ActionFieldValue] = dict(data)
+        for argument in elements(element(action_spec, "argumentList"), "argument"):
+            arg_name = as_text(argument.get("name"))
+            if arg_name in DEFAULT_ACTION_DATA:
+                payload_data.setdefault(arg_name, DEFAULT_ACTION_DATA[arg_name])
+        return self.payload_from_template(action, payload_data)
+
+    async def _post_control(self, action: str, payload: str, client: aiohttp.ClientSession) -> XmlElement | None:
         headers = {
             "Content-Type": 'text/xml; charset="utf-8"',
             "SOAPACTION": f'"{self.urn}#{action}"',
             "User-Agent": "SonoPlay/1.0",
         }
-        if client is None:
-            client = http_session()
-        action_spec = await self.get_action_spec(action, client=client)
-        if action_spec is None:
-            raise Exception(f"No such action {action}, {self.service_type}")
+        async with client.post(
+            self.control_url,
+            data=payload.encode("utf8"),
+            headers=headers,
+            timeout=aiohttp.ClientTimeout(total=settings.http_timeout_dlna),
+        ) as response:
+            if response.ok:
+                self.device.repeat_error_count = 0
+            response_text = await response.text()
+            upnp_may_deliver_soap_fault = 500 <= response.status < 600
+            if upnp_may_deliver_soap_fault:
+                if self._handled_as_upnp_soap_fault(response_text, action):
+                    return None
+                raise ServerErrorException(response.status, response_text)
+            if not response.ok:
+                raise Exception(f"service {self.control_url} {action} {response.status} {response_text}")
+        return self._reply_body(action, response_text)
 
-        payload_data: dict[str, ActionFieldValue] = dict(data)
-        for argument in elements(element(action_spec, "argumentList"), "argument"):
-            arg_name = as_text(argument.get("name"))
-            if arg_name in DEFAULT_ACTION_DATA and arg_name not in payload_data:
-                payload_data[arg_name] = DEFAULT_ACTION_DATA[arg_name]
-        payload = self.payload_from_template(action, payload_data)
+    def _reply_body(self, action: str, response_text: str) -> XmlElement | None:
+        sanitized = sanitize_soap_response(response_text)
+        if sanitized != response_text:
+            logger.debug("dlna %s %s sanitized malformed XML response", self.device.name, action)
+        try:
+            info = parse_xml(sanitized)
+        except Exception as parse_error:
+            logger.warning("dlna %s %s XML parse error: %s", self.device.name, action, str(parse_error))
+            return None
+        if text(info, "Envelope", "Body", "Fault", "detail", "UPnPError", "errorDescription") is not None:
+            logger.warning("dlna device control request error: %s", info)
+            return None
+        self._last_errors.pop(action, None)
+        response_name = f"{action}Response"
+        body = element(info, "Envelope", "Body")
+        if body is None or response_name not in body:
+            logger.debug("dlna %s %s reply has no %s element", self.device.name, action, response_name)
+            return None
+        return element(body, response_name) or {}
 
-        for attempt in range(1, MAX_RETRIES + 1):
-            try:
-                async with client.post(
-                    self.control_url,
-                    data=payload.encode("utf8"),
-                    headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=settings.http_timeout_dlna),
-                ) as response:
-                    upnp_may_deliver_soap_fault = 500 <= response.status < 600
-                    if upnp_may_deliver_soap_fault:
-                        response_text = await response.text()
-                        if self._handled_as_upnp_soap_fault(response_text, action):
-                            return None
-                        raise ServerErrorException(response.status, response_text)
-                    if not response.ok:
-                        raise Exception(
-                            f"service {self.control_url} {action} {response.status} {await response.text()}"
-                        )
-                    self.device.repeat_error_count = 0
-
-                    response_text = await response.text()
-                    sanitized = sanitize_soap_response(response_text)
-                    if sanitized != response_text:
-                        logger.debug("dlna %s %s sanitized malformed XML response", self.device.name, action)
-
-                    try:
-                        info = parse_xml(sanitized)
-                    except Exception as parse_error:
-                        logger.warning("dlna %s %s XML parse error: %s", self.device.name, action, str(parse_error))
-                        return None
-
-                    error = text(info, "Envelope", "Body", "Fault", "detail", "UPnPError", "errorDescription")
-                    if error is not None:
-                        logger.warning("dlna device control request error: %s", info)
-                        return None
-                    self._last_errors.pop(action, None)
-                    response_name = f"{action}Response"
-                    body = element(info, "Envelope", "Body")
-                    if body is None or response_name not in body:
-                        logger.debug("dlna %s %s reply has no %s element", self.device.name, action, response_name)
-                        return None
-                    return element(body, response_name) or {}
-            except (TimeoutError, ClientConnectionError) as e:
-                if attempt < MAX_RETRIES:
-                    logger.debug(
-                        "dlna %s %s %s (attempt %d/%d), retrying: %s",
-                        self.device.name,
-                        action,
-                        "timeout" if isinstance(e, asyncio.TimeoutError) else "connection error",
-                        attempt,
-                        MAX_RETRIES,
-                        str(e),
-                    )
-                    await asyncio.sleep(RETRY_DELAY_SECONDS)
-                    continue
-                logger.warning(
-                    "dlna %s %s connection failed after %d attempts: %s", self.device.name, action, MAX_RETRIES, str(e)
-                )
-                self.device.repeat_error_count += 1
-                if self.device.repeat_error_count >= ERROR_COUNT_TO_REMOVE:
-                    logger.warning(
-                        "remove device %s due to %d connection errors", self.device.name, self.device.repeat_error_count
-                    )
-                    spawn_on(self.device.loop, self.device.remove_self(), name=f"remove {self.device.name}")
-                raise
-            except ServerErrorException as e:
-                if attempt < MAX_RETRIES:
-                    logger.debug(
-                        "dlna %s %s server error %d (attempt %d/%d), retrying",
-                        self.device.name,
-                        action,
-                        e.status,
-                        attempt,
-                        MAX_RETRIES,
-                    )
-                    await asyncio.sleep(RETRY_DELAY_SECONDS)
-                    continue
-                logger.warning(
-                    "dlna %s %s server error %d after %d attempts", self.device.name, action, e.status, MAX_RETRIES
-                )
-                raise
-            except Exception as e:
-                logger.error("dlna %s %s control error %s: %s", self.device.name, action, e.__class__.__name__, str(e))
-                if "different loop" in str(e):
-                    traceback.print_tb(e.__traceback__)
-                raise
+    def _give_up_control(self, action: str, error: Exception) -> None:
+        if isinstance(error, ServerErrorException):
+            logger.warning(
+                "dlna %s %s server error %d after %d attempts", self.device.name, action, error.status, MAX_RETRIES
+            )
+            return
+        logger.warning(
+            "dlna %s %s connection failed after %d attempts: %s", self.device.name, action, MAX_RETRIES, str(error)
+        )
+        self.device.count_connection_failure()
 
     def effective_subscribe_timeout(self, timeout_sec: int | None = None) -> int:
         if timeout_sec is not None:
@@ -474,85 +489,58 @@ class DlnaDevice:
         self.repeat_error_count = 0
 
     async def get_data(self) -> None:
-        if self.info is None:
-            async with http_session().get(self.location_url) as response:
-                if response.ok:
-                    xml = await response.text()
-                    xml = re.sub(' xmlns="[^"]+"', "", xml, count=1)
-                    self.info = element(parse_xml(xml), "root")
-            device_info = element(self.info, "device")
-            if device_info is not None:
-                self.name = as_text(device_info.get("friendlyName"))
-                self.manufacturer = as_text(device_info.get("manufacturer"))
-                model_desc = device_info.get("modelDescription", settings.product)
-                self.model = as_text(model_desc, settings.product)
-                udn = as_text(device_info.get("UDN"))
-                if udn.startswith("uuid:"):
-                    udn = udn[len("uuid:") :]
-                self.uuid = udn
-                self.services = {}
-                renderer_name = None
+        if self.info is not None:
+            return
+        self.info = await self._fetch_description()
+        device_info = element(self.info, "device")
+        if device_info is not None:
+            self._read_description(device_info)
+        if not self.name or not self.uuid:
+            raise NotARendererError("no friendlyName or UDN in device description")
+        missing = [s for s in (UPNP_AVT_SERVICE_TYPE, UPNP_RC_SERVICE_TYPE) if s not in self.services]
+        if missing:
+            raise NotARendererError(f"{self.name} is not a media renderer (missing {', '.join(missing)})")
+        self.ip = urlparse(self.location_url).hostname or ""
+        self.name = settings.dlna_name_alias(self.uuid, self.name, self.ip)
+        await self.get_volume_info()
+        await asyncio.gather(*[s.get_spec() for s in self.services.values()])
 
-                def register_service(
-                    service: Mapping[str, XmlValue],
-                    source_device: Mapping[str, XmlValue] | None = None,
-                ) -> None:
-                    nonlocal renderer_name
-                    service_type = as_text(service.get("serviceType"))
-                    if not service_type:
-                        return
-                    normalized_type = service_type
-                    service_lc = service_type.lower()
-                    if service_lc.startswith("urn:schemas-upnp-org:service:avtransport:"):
-                        normalized_type = UPNP_AVT_SERVICE_TYPE
-                        if renderer_name is None and source_device is not None:
-                            renderer_name = as_text(source_device.get("friendlyName")) or renderer_name
-                    elif service_lc.startswith("urn:schemas-upnp-org:service:renderingcontrol:"):
-                        normalized_type = UPNP_RC_SERVICE_TYPE
-                    if normalized_type not in self.services:
-                        self.services[normalized_type] = DlnaDeviceService(service, self)
+    async def _fetch_description(self) -> XmlElement | None:
+        async with http_session().get(self.location_url) as response:
+            if not response.ok:
+                return None
+            xml = re.sub(' xmlns="[^"]+"', "", await response.text(), count=1)
+        return element(parse_xml(xml), "root")
 
-                def walk_device(dev_section: Mapping[str, XmlValue]) -> None:
-                    service_block = dev_section.get("serviceList", {})
-                    raw_services = service_block.get("service") if isinstance(service_block, Mapping) else None
-                    if raw_services is None:
-                        service_list: list[Mapping[str, XmlValue]] = []
-                    elif isinstance(raw_services, (list, tuple)):
-                        service_list = [s for s in raw_services if isinstance(s, Mapping)]
-                    elif isinstance(raw_services, Mapping):
-                        service_list = [raw_services]
-                    else:
-                        service_list = []
-                    for service in service_list:
-                        if service:
-                            register_service(service, source_device=dev_section)
-                    device_block = dev_section.get("deviceList", {})
-                    raw_children = device_block.get("device") if isinstance(device_block, Mapping) else None
-                    if raw_children is None:
-                        child_devices: list[Mapping[str, XmlValue]] = []
-                    elif isinstance(raw_children, (list, tuple)):
-                        child_devices = [c for c in raw_children if isinstance(c, Mapping)]
-                    elif isinstance(raw_children, Mapping):
-                        child_devices = [raw_children]
-                    else:
-                        child_devices = []
-                    for child in child_devices:
-                        if child:
-                            walk_device(child)
+    def _read_description(self, device_info: XmlElement) -> None:
+        self.name = as_text(device_info.get("friendlyName"))
+        self.manufacturer = as_text(device_info.get("manufacturer"))
+        self.model = as_text(device_info.get("modelDescription"), settings.product)
+        self.uuid = as_text(device_info.get("UDN")).removeprefix("uuid:")
+        renderer_name = self._register_services(device_info)
+        if renderer_name and renderer_name.lower() != self.name.lower():
+            self.name = renderer_name
 
-                walk_device(device_info)
-                if renderer_name and renderer_name.lower() != (self.name or "").lower():
-                    self.name = renderer_name
-            if not self.name or not self.uuid:
-                raise NotARendererError("no friendlyName or UDN in device description")
-            missing = [s for s in (UPNP_AVT_SERVICE_TYPE, UPNP_RC_SERVICE_TYPE) if s not in self.services]
-            if missing:
-                raise NotARendererError(f"{self.name} is not a media renderer (missing {', '.join(missing)})")
-            url = urlparse(self.location_url)
-            self.ip = url.hostname or ""
-            self.name = settings.dlna_name_alias(self.uuid, self.name, self.ip)
-            await self.get_volume_info()
-            await asyncio.gather(*[s.get_spec() for s in self.services.values()])
+    def _register_services(self, device_info: XmlElement) -> str | None:
+        self.services = {}
+        renderer_name: str | None = None
+        for section in device_tree(device_info):
+            for service in elements(section.get("serviceList"), "service"):
+                service_type = as_text(service.get("serviceType"))
+                if not service_type:
+                    continue
+                normalized_type = normalized_service_type(service_type)
+                if normalized_type == UPNP_AVT_SERVICE_TYPE and renderer_name is None:
+                    renderer_name = as_text(section.get("friendlyName")) or None
+                if normalized_type not in self.services:
+                    self.services[normalized_type] = DlnaDeviceService(service, self)
+        return renderer_name
+
+    def count_connection_failure(self) -> None:
+        self.repeat_error_count += 1
+        if self.repeat_error_count >= ERROR_COUNT_TO_REMOVE:
+            logger.warning("remove device %s due to %d connection errors", self.name, self.repeat_error_count)
+            spawn_on(self.loop, self.remove_self(), name=f"remove {self.name}")
 
     async def _find_service_by_action(self, action: str) -> DlnaDeviceService | None:
         await self.get_data()

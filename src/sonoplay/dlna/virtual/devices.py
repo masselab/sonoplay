@@ -540,31 +540,7 @@ class VirtualDlnaDevice:
             if device is not None:
                 adapter = await adapter_by_device(device)
                 stats = adapter.stats_snapshot()
-                state_value = adapter.state.state
-                normalized_state = state_value.upper() if state_value else None
-                current_uri = adapter.state.current_uri
-                elapsed_ms = adapter.state.elapsed
-                status = stats["status"]
-
-                if normalized_state == TransportState.PLAYING:
-                    status = DeviceStatus.PLAYING
-                elif normalized_state == TransportState.PAUSED_PLAYBACK:
-                    status = DeviceStatus.PAUSED
-                elif normalized_state == TransportState.TRANSITIONING:
-                    if self._group_session_active or (expected_uri and current_uri == expected_uri):
-                        status = DeviceStatus.PLAYING
-                    elif status == DeviceStatus.OFFLINE:
-                        status = DeviceStatus.ONLINE
-                elif normalized_state == TransportState.STOPPED and self._group_session_active:
-                    if expected_uri and current_uri == expected_uri and elapsed_ms > 0:
-                        status = DeviceStatus.PLAYING
-
-                if status in {DeviceStatus.ONLINE, DeviceStatus.OFFLINE} and self._group_session_active:
-                    if expected_uri and current_uri == expected_uri:
-                        status = DeviceStatus.PLAYING
-                    elif adapter.is_controlled_by_virtual_device and elapsed_ms > 0:
-                        status = DeviceStatus.PLAYING
-
+                status = self._member_status(adapter, stats["status"], expected_uri)
                 available = status in {DeviceStatus.ONLINE, DeviceStatus.PLAYING, DeviceStatus.PAUSED}
                 details.append(
                     {
@@ -582,6 +558,31 @@ class VirtualDlnaDevice:
             else:
                 details.append(self._unresolved_member_detail_always_offline(member_uuid))
         return details
+
+    def _member_status(
+        self, adapter: PlexDlnaAdapter, reported_status: DeviceStatus, expected_uri: str | None
+    ) -> DeviceStatus:
+        on_group_uri = bool(expected_uri) and adapter.state.current_uri == expected_uri
+        has_elapsed = adapter.state.elapsed > 0
+        match (adapter.state.state or "").upper():
+            case TransportState.PLAYING:
+                return DeviceStatus.PLAYING
+            case TransportState.PAUSED_PLAYBACK:
+                return DeviceStatus.PAUSED
+            case TransportState.TRANSITIONING if self._group_session_active or on_group_uri:
+                return DeviceStatus.PLAYING
+            case TransportState.STOPPED if on_group_uri and has_elapsed:
+                return DeviceStatus.PLAYING
+            case TransportState.TRANSITIONING if reported_status == DeviceStatus.OFFLINE:
+                status = DeviceStatus.ONLINE
+            case _:
+                status = reported_status
+        idle_member_of_active_group = (
+            status in {DeviceStatus.ONLINE, DeviceStatus.OFFLINE} and self._group_session_active
+        )
+        if idle_member_of_active_group and (on_group_uri or (adapter.is_controlled_by_virtual_device and has_elapsed)):
+            return DeviceStatus.PLAYING
+        return status
 
     def _unresolved_member_detail_always_offline(self, member_uuid: str) -> MemberDetailDict:
         snapshot = self._metadata.get("members_snapshot", {}).get(member_uuid)

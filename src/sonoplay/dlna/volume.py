@@ -13,11 +13,9 @@ def convert_volume(
     from_range = from_max - from_min
     if from_range == 0:
         return to_min
-    if to_step == 0:
-        to_step = 1
     percent = float(value - from_min) / float(from_range)
     scaled = percent * (to_max - to_min)
-    return int(scaled / to_step) + to_min
+    return int(scaled / (to_step or 1)) + to_min
 
 
 GROUP_VOLUME_MIN = 0

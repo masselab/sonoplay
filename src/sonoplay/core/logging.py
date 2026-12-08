@@ -26,6 +26,7 @@ class _RedactingFormatter(logging.Formatter):
 
 
 _UVICORN_LOGGERS_CONFIGURED_BEFORE_APP_STARTUP = ("uvicorn", "uvicorn.access")
+_QUIET_LOGGERS = ("aiohttp", "uvicorn.access", "asyncio")
 
 
 def _redact_tokens_in_existing_handlers_keeping_their_format(root: logging.Logger) -> None:
@@ -40,7 +41,7 @@ def apply_log_level(level: str) -> None:
     root = logging.getLogger()
     _redact_tokens_in_existing_handlers_keeping_their_format(root)
     configured_level = _LEVELS.get(level.strip().upper())
-    root.setLevel(logging.INFO if configured_level is None else configured_level)
+    root.setLevel(configured_level or logging.INFO)
     if configured_level is None:
         logging.getLogger(__name__).warning("Unrecognized LOG_LEVEL, using INFO")
 
@@ -54,6 +55,5 @@ def configure_logging(level: str = "INFO") -> None:
     )
     apply_log_level(level)
 
-    logging.getLogger("aiohttp").setLevel(logging.WARNING)
-    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
-    logging.getLogger("asyncio").setLevel(logging.WARNING)
+    for name in _QUIET_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)

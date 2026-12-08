@@ -59,10 +59,8 @@ def build_didl_lite_metadata(
     def esc(value: str | int | None) -> str:
         return xml_escape(str(value)) if value else ""
 
-    duration_attr = ""
     duration = _format_upnp_res_duration_h_mm_ss_mmm(duration_ms)
-    if duration:
-        duration_attr = f' duration="{esc(duration)}"'
+    duration_attr = f' duration="{esc(duration)}"' if duration else ""
 
     creator_tag = f"<dc:creator>{esc(artist)}</dc:creator>" if artist else ""
     artist_tag = f"<upnp:artist>{esc(artist)}</upnp:artist>" if artist else ""

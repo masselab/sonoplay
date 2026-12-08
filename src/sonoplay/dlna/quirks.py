@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 import logging
 import re
 from typing import Protocol, TypedDict
@@ -7,8 +7,6 @@ from sonoplay.settings import settings
 from sonoplay.settings.datastore import JsonValue
 
 logger = logging.getLogger(__name__)
-
-type QuirkValue = bool | int | float | None
 
 
 class DeviceQuirksDict(TypedDict):
@@ -79,12 +77,7 @@ _quirks_cache: dict[str, DeviceQuirksDict] = {}
 
 
 def _matches_case_insensitive_regex(pattern: str, value: str | None) -> bool:
-    if not isinstance(value, str):
-        return False
-    try:
-        return bool(re.search(pattern, value, re.IGNORECASE))
-    except re.error:
-        return False
+    return isinstance(value, str) and re.search(pattern, value, re.IGNORECASE) is not None
 
 
 def _get_builtin_quirks(manufacturer: str | None, model: str | None) -> DeviceQuirksInput:
@@ -105,40 +98,62 @@ def _get_user_quirks(uuid: str) -> Mapping[str, "JsonValue"]:
     return quirks if isinstance(quirks, Mapping) else {}
 
 
-def _validate_quirks(quirks: Mapping[str, "JsonValue"] | DeviceQuirksInput) -> DeviceQuirksInput:
+class _UnusableQuirkValueError(ValueError):
+    pass
+
+
+def _clamped[N: (int, float)](
+    value: "JsonValue", to_number: Callable[[int | float | str], N], low: N, high: N
+) -> N | None:
+    if value is None:
+        return None
+    if not isinstance(value, (int, float, str)):
+        raise _UnusableQuirkValueError(value)
+    return min(max(to_number(value), low), high)
+
+
+def _subscription_timeout(value: "JsonValue") -> DeviceQuirksInput:
+    return {
+        "subscription_timeout": _clamped(value, int, SUBSCRIPTION_TIMEOUT_MIN_SECONDS, SUBSCRIPTION_TIMEOUT_MAX_SECONDS)
+    }
+
+
+def _control_timeout(value: "JsonValue") -> DeviceQuirksInput:
+    return {"control_timeout": _clamped(value, float, CONTROL_TIMEOUT_MIN_SECONDS, CONTROL_TIMEOUT_MAX_SECONDS)}
+
+
+def _ignore_premature_stopped(value: "JsonValue") -> DeviceQuirksInput:
+    return {"ignore_premature_stopped": bool(value)}
+
+
+def _wait_for_can_play(value: "JsonValue") -> DeviceQuirksInput:
+    return {"wait_for_can_play": bool(value)}
+
+
+def _detect_end_by_elapsed(value: "JsonValue") -> DeviceQuirksInput:
+    return {"detect_end_by_elapsed": bool(value)}
+
+
+_QUIRK_VALIDATORS: dict[str, Callable[["JsonValue"], DeviceQuirksInput]] = {
+    "ignore_premature_stopped": _ignore_premature_stopped,
+    "wait_for_can_play": _wait_for_can_play,
+    "subscription_timeout": _subscription_timeout,
+    "detect_end_by_elapsed": _detect_end_by_elapsed,
+    "control_timeout": _control_timeout,
+}
+
+
+def _validate_quirks(quirks: Mapping[str, "JsonValue"]) -> DeviceQuirksInput:
     validated: DeviceQuirksInput = {}
     for key, value in quirks.items():
-        if key not in DEFAULT_QUIRKS:
+        validator = _QUIRK_VALIDATORS.get(key)
+        if validator is None:
             logger.warning("Unknown quirk '%s' ignored", key)
             continue
-        if key == "subscription_timeout":
-            if value is None:
-                validated["subscription_timeout"] = None
-            elif isinstance(value, (int, float, str)):
-                try:
-                    validated["subscription_timeout"] = min(
-                        max(int(value), SUBSCRIPTION_TIMEOUT_MIN_SECONDS), SUBSCRIPTION_TIMEOUT_MAX_SECONDS
-                    )
-                except (TypeError, ValueError):
-                    continue
+        try:
+            validated.update(validator(value))
+        except (TypeError, ValueError):
             continue
-        if key == "control_timeout":
-            if value is None:
-                validated["control_timeout"] = None
-            elif isinstance(value, (int, float, str)):
-                try:
-                    validated["control_timeout"] = min(
-                        max(float(value), CONTROL_TIMEOUT_MIN_SECONDS), CONTROL_TIMEOUT_MAX_SECONDS
-                    )
-                except (TypeError, ValueError):
-                    continue
-            continue
-        if key == "ignore_premature_stopped":
-            validated["ignore_premature_stopped"] = bool(value)
-        elif key == "wait_for_can_play":
-            validated["wait_for_can_play"] = bool(value)
-        elif key == "detect_end_by_elapsed":
-            validated["detect_end_by_elapsed"] = bool(value)
     return validated
 
 
@@ -148,13 +163,9 @@ def get_device_quirks(device: QuirkDeviceLike) -> DeviceQuirksDict:
         return _quirks_cache[uuid]
 
     quirks: DeviceQuirksDict = DEFAULT_QUIRKS.copy()
-
-    builtin = _get_builtin_quirks(device.manufacturer, device.model)
-    quirks.update(_validate_quirks(builtin))
-
+    quirks.update(_get_builtin_quirks(device.manufacturer, device.model))
     if uuid:
-        user_overrides = _get_user_quirks(uuid)
-        quirks.update(_validate_quirks(user_overrides))
+        quirks.update(_validate_quirks(_get_user_quirks(uuid)))
         _quirks_cache[uuid] = quirks
 
     return quirks

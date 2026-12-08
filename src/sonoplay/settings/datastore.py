@@ -1,4 +1,3 @@
-from abc import ABC, abstractmethod
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -8,6 +7,7 @@ import threading
 from typing import TYPE_CHECKING, Annotated, NotRequired, TypedDict
 
 from pydantic import BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationError, with_config
+from pydantic_core import ErrorDetails
 
 if TYPE_CHECKING:
     from sonoplay.settings import Settings
@@ -55,14 +55,13 @@ def _fill_stats_keys_missing_from_old_files(stored: JsonValue) -> JsonValue:
     if not isinstance(stored, dict):
         return stored
     defaults = fresh_device_stats()
-    stats_from_old_file_with_defaults: JsonObject = {
+    return {
         "play_count": defaults["play_count"],
         "play_duration_ms": defaults["play_duration_ms"],
         "status": defaults["status"],
         "last_seen": defaults["last_seen"],
+        **stored,
     }
-    stats_from_old_file_with_defaults.update(stored)
-    return stats_from_old_file_with_defaults
 
 
 @with_config(WRITTEN_BY_US)
@@ -135,13 +134,14 @@ def _remove_value_at(root: JsonValue, path: tuple[str | int, ...]) -> bool:
     return False
 
 
+def _path_to_drop(issue: ErrorDetails) -> tuple[str | int, ...]:
+    location = tuple(issue["loc"])
+    missing_value_means_its_container_is_unusable = issue["type"] == "missing"
+    return location[:-1] if missing_value_means_its_container_is_unusable else location
+
+
 def _paths_to_drop(error: ValidationError) -> list[tuple[str | int, ...]]:
-    paths = []
-    for issue in error.errors():
-        location = tuple(issue["loc"])
-        missing_value_means_its_container_is_unusable = issue["type"] == "missing"
-        paths.append(location[:-1] if missing_value_means_its_container_is_unusable else location)
-    return sorted(set(paths), reverse=True)
+    return sorted({_path_to_drop(issue) for issue in error.errors()}, reverse=True)
 
 
 def validate_keeping_valid_fields[T](adapter: TypeAdapter[T], raw: JsonValue, entry_name: str) -> T | None:
@@ -170,42 +170,12 @@ def parse_data_file(raw: JsonObject) -> DataFileContents:
     contents = DataFileContents()
     for key, value in raw.items():
         if key == META_KEY:
-            meta = validate_keeping_valid_fields(_meta_record_adapter, value, key)
-            if meta is not None:
-                contents.meta = meta
+            contents.meta = validate_keeping_valid_fields(_meta_record_adapter, value, key) or contents.meta
             continue
         record = validate_keeping_valid_fields(_device_record_adapter, value, key)
         if record is not None:
             contents.devices[key] = record
     return contents
-
-
-class DataStore(ABC):
-    @abstractmethod
-    def get_all_device_uuids(self) -> list[str]: ...
-
-    @abstractmethod
-    def get_onboarding_state(self) -> OnboardingStateDict: ...
-
-    @abstractmethod
-    def set_onboarding_state(
-        self,
-        *,
-        completed: bool | None = None,
-        steps: JsonObject | None = None,
-        completed_at: str | None = None,
-    ) -> None: ...
-
-    @abstractmethod
-    def get_audio_settings(self) -> AudioSettingsDict: ...
-
-    @abstractmethod
-    def set_audio_settings(
-        self,
-        *,
-        bitrate_kbps: int | None = None,
-        sample_rate_hz: int | None = None,
-    ) -> None: ...
 
 
 DEFAULT_ONBOARDING_STATE: OnboardingStateDict = {
@@ -215,7 +185,7 @@ DEFAULT_ONBOARDING_STATE: OnboardingStateDict = {
 }
 
 
-class JSONDataStore(DataStore):
+class JSONDataStore:
     def __init__(self, settings_instance: "Settings") -> None:
         self._settings = settings_instance
 

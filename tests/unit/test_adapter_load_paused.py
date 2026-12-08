@@ -71,7 +71,7 @@ def adapter(uninitialized_adapter: PlexDlnaAdapter, renderer, monkeypatch: pytes
     uninitialized_adapter.state = MagicMock()
     uninitialized_adapter.state.current_uri = None
     uninitialized_adapter._transport_cancel_requested = False
-    uninitialized_adapter._user_command_during_load = False
+    uninitialized_adapter._active_operation_id = 0
     return uninitialized_adapter
 
 

@@ -1,4 +1,5 @@
 from collections.abc import Callable
+import copy
 from datetime import UTC, datetime
 import json
 import logging
@@ -176,7 +177,7 @@ class Settings(BaseSettings):
 
     def _mutate_device_record(self, uuid: str, mutator: Callable[[DeviceRecordDict], None]) -> None:
         with data_file_lock:
-            devices = self.load_data()
+            devices = copy.deepcopy(self.load_data())
             mutator(devices.setdefault(uuid, DeviceRecordDict()))
             self.save_data(devices)
 

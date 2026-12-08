@@ -1,0 +1,97 @@
+import json
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from sonoplay.dlna.transport_state import TransportState
+from sonoplay.plex.adapters import PlexDlnaAdapter
+from sonoplay.settings import Settings
+from sonoplay.settings.datastore import JSONDataStore
+
+
+@pytest.fixture
+def adapter(uninitialized_adapter: PlexDlnaAdapter) -> PlexDlnaAdapter:
+    uninitialized_adapter.dlna = MagicMock(pause=AsyncMock())
+    uninitialized_adapter.state = MagicMock(elapsed=1000, state=TransportState.PLAYING)
+    uninitialized_adapter.queue = MagicMock(selected_offset=AsyncMock(return_value=3))
+    uninitialized_adapter.seek = AsyncMock()
+    uninitialized_adapter.next = AsyncMock()
+    uninitialized_adapter.play_selected_queue_item = AsyncMock()
+    uninitialized_adapter._active_operation_id = 0
+    uninitialized_adapter._active_operation_target_paused = False
+    uninitialized_adapter._pause_once_loaded = False
+    return uninitialized_adapter
+
+
+async def test_prev_early_in_a_track_goes_to_the_previous_track(adapter: PlexDlnaAdapter) -> None:
+    await adapter.prev()
+
+    adapter.next.assert_awaited_once_with(revert=True)
+
+
+async def test_prev_on_the_first_track_restarts_it_instead_of_stopping(adapter: PlexDlnaAdapter) -> None:
+    adapter.queue.selected_offset.return_value = 0
+
+    await adapter.prev()
+
+    adapter.seek.assert_awaited_once_with(0)
+    adapter.next.assert_not_awaited()
+
+
+async def test_pause_while_a_track_loads_is_sent_once_it_plays(adapter: PlexDlnaAdapter) -> None:
+    adapter.state.state = TransportState.TRANSITIONING
+    adapter._active_operation_id = 4
+
+    await adapter.pause()
+
+    adapter.dlna.pause.assert_not_awaited()
+    assert adapter._pause_once_loaded
+    assert adapter._active_operation_target_paused
+
+
+async def test_pause_while_loading_waits_for_the_load_even_if_the_poll_reports_playing(
+    adapter: PlexDlnaAdapter,
+) -> None:
+    adapter.state.state = TransportState.PLAYING
+    adapter._active_operation_id = 4
+
+    await adapter.pause()
+
+    adapter.dlna.pause.assert_not_awaited()
+    assert adapter._pause_once_loaded
+
+
+async def test_pause_while_idle_and_playing_pauses_the_renderer_now(adapter: PlexDlnaAdapter) -> None:
+    await adapter.pause()
+
+    adapter.dlna.pause.assert_awaited_once()
+    assert not adapter._pause_once_loaded
+
+
+async def test_skip_to_a_track_outside_the_loaded_queue_keeps_playing_the_current_one(
+    adapter: PlexDlnaAdapter,
+) -> None:
+    adapter.queue.select_track_key = AsyncMock(return_value=False)
+
+    await adapter.skip_to_track("/library/metadata/999")
+
+    adapter.play_selected_queue_item.assert_not_awaited()
+    adapter.state.update.assert_not_called()
+
+
+def test_failed_write_leaves_the_cached_token_unchanged(tmp_path: Path) -> None:
+    (tmp_path / "data.json").write_text(json.dumps({"uuid:a": {"token": "old"}}))
+    settings = Settings(config_path=str(tmp_path))
+    settings.get_token_for_uuid("uuid:a")
+
+    with patch("sonoplay.settings.atomic_write_text", side_effect=OSError("disk full")), pytest.raises(OSError):
+        settings.set_token_for_uuid("uuid:a", "new")
+
+    assert settings.get_token_for_uuid("uuid:a") == "old"
+
+
+def test_audio_limits_not_saved_in_the_ui_follow_the_environment(tmp_path: Path) -> None:
+    settings = Settings(config_path=str(tmp_path), audio_transcode_threshold_kbps=900)
+
+    assert JSONDataStore(settings).get_audio_settings()["bitrate_kbps"] == 900

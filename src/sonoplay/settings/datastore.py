@@ -208,11 +208,6 @@ class DataStore(ABC):
     ) -> None: ...
 
 
-DEFAULT_AUDIO_SETTINGS: AudioSettingsDict = {
-    "bitrate_kbps": TRANSCODE_THRESHOLD_KBPS_ABOVE_CD_QUALITY,
-    "sample_rate_hz": SONOS_MAX_SAMPLE_RATE_HZ,
-}
-
 DEFAULT_ONBOARDING_STATE: OnboardingStateDict = {
     "completed": False,
     "completed_at": None,
@@ -226,7 +221,7 @@ class JSONDataStore(DataStore):
 
     def _mutate_meta(self, mutator: Callable[[MetaRecordDict], None]) -> None:
         with data_file_lock:
-            meta = self._settings.load_meta()
+            meta = deepcopy(self._settings.load_meta())
             mutator(meta)
             self._settings.save_meta(meta)
 
@@ -262,8 +257,8 @@ class JSONDataStore(DataStore):
     def get_audio_settings(self) -> AudioSettingsDict:
         stored = self._settings.load_meta().get("audio_settings", StoredAudioSettingsDict())
         return {
-            "bitrate_kbps": stored.get("bitrate_kbps", DEFAULT_AUDIO_SETTINGS["bitrate_kbps"]),
-            "sample_rate_hz": stored.get("sample_rate_hz", DEFAULT_AUDIO_SETTINGS["sample_rate_hz"]),
+            "bitrate_kbps": stored.get("bitrate_kbps", self._settings.audio_transcode_threshold_kbps),
+            "sample_rate_hz": stored.get("sample_rate_hz", self._settings.audio_transcode_max_sample_rate_hz),
         }
 
     def set_audio_settings(

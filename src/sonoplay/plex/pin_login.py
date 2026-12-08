@@ -69,11 +69,10 @@ def _cached_unexpired_pin(device_uuid: str, now: datetime) -> tuple[str, str] | 
 
 async def get_pin(device: PlexDeviceLike) -> tuple[str, str]:
     now = datetime.now(UTC)
-    evict_if_needed()
-
     cached_pin = _cached_unexpired_pin(device.uuid, now)
     if cached_pin is not None:
         return cached_pin
+    evict_if_needed()
 
     try:
         timeout = aiohttp.ClientTimeout(total=settings.http_timeout_plex_tv)

@@ -25,6 +25,7 @@ def loading_adapter(monkeypatch: pytest.MonkeyPatch, uninitialized_adapter: Plex
     adapter.state = MagicMock()
     adapter.loop = MagicMock()
     adapter.loop.is_closed.return_value = False
+    adapter.loop.is_running.return_value = False
     adapter._seen_playing_since_operation = False
     adapter._operation_start_time = None
     adapter._active_operation_id = 1

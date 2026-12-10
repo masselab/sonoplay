@@ -1,5 +1,5 @@
-from sonoplay.dlna.renderer_replies import PositionInfo, TransportChangeEvent
-from sonoplay.dlna.xml import element, escape_bare_ampersands, parse_xml
+from sonoplay.dlna.renderer_replies import ActionResponse, PositionInfo, TransportChangeEvent, parse_soap_reply
+from sonoplay.dlna.xml import escape_bare_ampersands, parse_xml
 
 STREAM_URL = "http://192.0.2.1:32400/audio/start.mp3?path=%2Flibrary%2Fmetadata%2F1&session=abc&protocol=http"
 
@@ -42,10 +42,11 @@ def test_notify_with_url_in_last_change_parses_into_a_transport_event():
 
 
 def test_soap_response_with_raw_ampersands_parses_once_escaped():
-    info = parse_xml(escape_bare_ampersands(YAMAHA_GET_POSITION_INFO_WITH_RAW_AMPERSAND_IN_TRACK_URI))
-    body = element(info, "Envelope", "Body", "GetPositionInfoResponse")
-    assert body is not None
-    assert PositionInfo.from_soap(body).track_uri == STREAM_URL
+    reply = parse_soap_reply(
+        "GetPositionInfo", escape_bare_ampersands(YAMAHA_GET_POSITION_INFO_WITH_RAW_AMPERSAND_IN_TRACK_URI)
+    )
+    assert isinstance(reply, ActionResponse)
+    assert PositionInfo.from_soap(reply.out_args).track_uri == STREAM_URL
 
 
 def test_cdata_and_comments_keep_literal_ampersands():

@@ -2,8 +2,10 @@ from datetime import timedelta
 from unittest.mock import patch
 
 from aiohttp import ClientConnectionError
+from dlna_factories import make_dlna_device
 import pytest
 
+from sonoplay.core.ids import LocationUrl
 from sonoplay.dlna import dlna_device
 from sonoplay.dlna.dlna_device import DlnaDevice, DlnaDeviceService, ServerErrorException
 from sonoplay.dlna.xml import UPNP_AVT_SERVICE_TYPE, UPNP_RC_SERVICE_TYPE, parse_timedelta
@@ -86,18 +88,12 @@ def _no_retry_delay(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _position_service() -> DlnaDeviceService:
-    device = DlnaDevice(LOCATION)
-    device.name = "Renderer"
-    service = DlnaDeviceService({"serviceType": UPNP_AVT_SERVICE_TYPE, "controlURL": "/ctl"}, device)
-    service._spec_info = {"scpd": {"actionList": {"action": {"name": "GetPositionInfo"}}}}
-    return service
+    return make_dlna_device(LOCATION, av_transport_actions=("GetPositionInfo",)).av_transport
 
 
 async def test_renderer_services_are_found_in_a_nested_device_and_normalized() -> None:
-    device = DlnaDevice(LOCATION)
-
     with patch.object(dlna_device, "http_session", return_value=_DescriptionServer()):
-        await device.get_data()
+        device = await DlnaDevice.load(LocationUrl(LOCATION))
 
     assert device.uuid == "abc-123"
     assert device.name == "Living Room Media Renderer"

@@ -9,16 +9,16 @@ from fastapi import Request
 
 from sonoplay.core.host_ip import host_ip_source
 from sonoplay.core.http import close_http_session, http_session, open_http_session
+from sonoplay.core.ids import LocationUrl
 from sonoplay.core.logging import apply_log_level
 from sonoplay.core.tasks import cancel_background_tasks, spawn
 from sonoplay.dlna.discover import DlnaDiscover
 from sonoplay.dlna.dlna_device import (
     DlnaDevice,
-    NotARendererError,
     add_device,
     devices,
-    get_device_data,
 )
+from sonoplay.dlna.upnp_documents import NotARendererError
 from sonoplay.dlna.virtual.registry import (
     list_virtual_devices,
     load_virtual_devices,
@@ -71,13 +71,12 @@ def _log_rejected_device_once_per_ttl(location_url: str, exc: Exception) -> None
         _discovery_errors.popitem(last=False)
 
 
-async def on_new_dlna_device(location_url: str) -> None:
+async def on_new_dlna_device(location_url: LocationUrl) -> None:
     logger.debug("got new dlna device location url %s", location_url)
     if any(known.location_url == location_url for known in devices):
         return
-    device = DlnaDevice(location_url)
     try:
-        await device.get_data()
+        device = await DlnaDevice.load(location_url)
     except Exception as exc:
         _log_rejected_device_once_per_ttl(location_url, exc)
         return
@@ -147,7 +146,6 @@ async def on_startup() -> None:
     await dlna_discover.discover()
     spawn(sub_man.start(), name="plex subscriber notify")
     await sub_man.start_cleanup_task()
-    await get_device_data()
     await load_virtual_devices()
     global _startup_time
     _startup_time = time.time()

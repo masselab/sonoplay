@@ -157,14 +157,13 @@ class ReplaceVirtualDeviceMembers:
 type VirtualDeviceUpdate = RenameVirtualDevice | ReplaceVirtualDeviceMembers
 
 
-async def _resolve_physical_members(member_uuids: Iterable[DeviceId]) -> list["DlnaDevice"]:
+def _resolve_physical_members(member_uuids: Iterable[DeviceId]) -> list["DlnaDevice"]:
     resolved: list[DlnaDevice] = []
     by_uuid = {device.uuid: device for device in physical_devices}
     for member_uuid in member_uuids:
         device = by_uuid.get(member_uuid)
         if device is None:
             raise UnknownMemberError(member_uuid)
-        await device.get_data()
         resolved.append(device)
     return resolved
 
@@ -206,7 +205,7 @@ def _build_definition(
 
 async def create_virtual_device(name: str, member_uuids: Iterable[DeviceId]) -> VirtualDeviceSummaryDict:
     async with _registry_lock:
-        member_devices = await _resolve_physical_members(member_uuids)
+        member_devices = _resolve_physical_members(member_uuids)
         definition = _build_definition(name, member_devices)
         device = VirtualDlnaDevice(definition)
         _virtual_devices[device.uuid] = device
@@ -234,7 +233,7 @@ async def update_virtual_device(uuid_value: DeviceId, update: VirtualDeviceUpdat
                     updated_at=now_iso(),
                 )
             case ReplaceVirtualDeviceMembers(member_uuids=member_uuids, name=name):
-                member_devices = await _resolve_physical_members(member_uuids)
+                member_devices = _resolve_physical_members(member_uuids)
                 new_name = current_definition.name if name is None else name
                 definition = _build_definition(new_name, member_devices, existing_uuid=uuid_value)
 
@@ -260,7 +259,6 @@ async def delete_virtual_device(uuid_value: DeviceId) -> None:
 async def list_physical_device_snapshots() -> list[PhysicalDeviceSnapshotDict]:
     snapshots: list[PhysicalDeviceSnapshotDict] = []
     for device in physical_devices:
-        await device.get_data()
         adapter = await adapter_by_device(device)
         stats = adapter.stats_snapshot()
         status = stats["status"]

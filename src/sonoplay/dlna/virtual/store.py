@@ -1,101 +1,97 @@
 import asyncio
+from collections.abc import Mapping
 from contextlib import suppress
-from copy import deepcopy
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import json
 from pathlib import Path
-from typing import Annotated, TypedDict
+from typing import Annotated
 import uuid
 
-from pydantic import Strict, TypeAdapter, with_config
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter
 
+from sonoplay.core.ids import DeviceId, HostIp, parse_host_ip
 from sonoplay.dlna.dlna_device import DlnaDevice
 from sonoplay.settings import quarantine_corrupt_file, settings
-from sonoplay.settings.datastore import WRITTEN_BY_US, JsonValue, validate_keeping_valid_fields
+from sonoplay.settings.datastore import STORED, JsonValue, StoredFileParser, StoredTime
+
+STORE_FILE_NAME = "virtual_devices.json"
 
 
-@with_config(WRITTEN_BY_US)
-class VolumeMetaDict(TypedDict):
+class VolumeMeta(BaseModel):
+    model_config = STORED
+
     min: int
     max: int
     step: int
 
 
-@with_config(WRITTEN_BY_US)
-class MemberSnapshotDict(TypedDict):
+class MemberSnapshot(BaseModel):
+    model_config = STORED
+
     name: str
     ip: str
     model: str
     capabilities_hash: str
 
 
-@with_config(WRITTEN_BY_US)
-class MemberCapabilityDict(TypedDict):
+class MemberCapability(BaseModel):
+    model_config = STORED
+
     volume_min: int
     volume_max: int
     volume_step: int
     capability_hash: str
 
 
-@with_config(WRITTEN_BY_US)
-class VirtualDeviceMetadataDict(TypedDict, total=False):
-    model: str
-    ip: str
-    services: list[str]
-    volume: VolumeMetaDict
-    members_snapshot: dict[str, MemberSnapshotDict]
+def _stored_host_ip(raw: str | None) -> HostIp | None:
+    return None if raw is None else parse_host_ip(raw)
 
 
-class VirtualDeviceDefDict(TypedDict):
-    uuid: str
+class VirtualDeviceMetadata(BaseModel):
+    model_config = STORED
+
+    ip: Annotated[HostIp | None, BeforeValidator(_stored_host_ip)] = None
+    services: tuple[str, ...] = ()
+    members_snapshot: Mapping[DeviceId, MemberSnapshot] = {}
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+class VirtualDeviceDefinition(BaseModel):
+    model_config = STORED
+
+    uuid: DeviceId
     name: str
-    member_uuids: list[str]
-    capabilities_hash: str
-    metadata: VirtualDeviceMetadataDict
-    created_at: str
-    updated_at: str
-    is_heterogeneous: bool
-    member_capabilities: dict[str, MemberCapabilityDict]
+    member_uuids: tuple[DeviceId, ...] = ()
+    capabilities_hash: str = ""
+    metadata: VirtualDeviceMetadata = VirtualDeviceMetadata()
+    created_at: StoredTime = Field(default_factory=_now)
+    updated_at: StoredTime = Field(default_factory=_now)
+    is_heterogeneous: bool = False
+    member_capabilities: Mapping[DeviceId, MemberCapability] = {}
 
+    @property
+    def model(self) -> str:
+        return f"{self.name} (Virtual Group)"
 
-def now_iso() -> str:
-    return datetime.now(UTC).isoformat()
+    @property
+    def stored_volume_ranges(self) -> Mapping[DeviceId, MemberCapability]:
+        return self.member_capabilities if self.is_heterogeneous else {}
 
 
 def store_path() -> Path:
     base = Path(settings.config_path)
     base.mkdir(parents=True, exist_ok=True)
-    return base.joinpath("virtual_devices.json")
+    return base.joinpath(STORE_FILE_NAME)
 
 
-@dataclass
-class VirtualDeviceDefinition:
-    uuid: str
-    name: str
-    member_uuids: list[str] = field(default_factory=list)
-    capabilities_hash: str = ""
-    metadata: VirtualDeviceMetadataDict = field(default_factory=VirtualDeviceMetadataDict)
-    created_at: str = field(default_factory=now_iso)
-    updated_at: str = field(default_factory=now_iso)
-    is_heterogeneous: Annotated[bool, Strict()] = False
-    member_capabilities: dict[str, MemberCapabilityDict] = field(default_factory=dict)
-
-    def to_dict(self) -> VirtualDeviceDefDict:
-        return VirtualDeviceDefDict(
-            uuid=self.uuid,
-            name=self.name,
-            member_uuids=list(self.member_uuids),
-            capabilities_hash=self.capabilities_hash,
-            metadata=deepcopy(self.metadata),
-            created_at=self.created_at,
-            updated_at=self.updated_at,
-            is_heterogeneous=self.is_heterogeneous,
-            member_capabilities=deepcopy(self.member_capabilities),
-        )
+_definitions_adapter = TypeAdapter(list[VirtualDeviceDefinition])
 
 
-_definition_adapter = TypeAdapter(VirtualDeviceDefinition)
+def store_text(definitions: list[VirtualDeviceDefinition]) -> str:
+    return json.dumps(_definitions_adapter.dump_python(definitions, mode="json", exclude_none=True), indent=4)
 
 
 async def read_store() -> list[VirtualDeviceDefinition]:
@@ -110,32 +106,28 @@ async def read_store() -> list[VirtualDeviceDefinition]:
         if not isinstance(loaded, list):
             quarantine_corrupt_file(path)
             return []
-        validated = (
-            validate_keeping_valid_fields(_definition_adapter, entry, f"virtual device #{position}")
-            for position, entry in enumerate(loaded)
-        )
-        return [definition for definition in validated if definition is not None]
+        parser = StoredFileParser(STORE_FILE_NAME)
+        definitions = parser.salvage(_definitions_adapter, loaded) or []
+        parser.warn_about_dropped_values()
+        return definitions
 
     return await asyncio.to_thread(_read)
 
 
-def volume_meta(device: "DlnaDevice") -> VolumeMetaDict:
-    return {"min": device.volume_min, "max": device.volume_max, "step": device.volume_step}
+def volume_meta(device: "DlnaDevice") -> VolumeMeta:
+    return VolumeMeta(min=device.volume_min, max=device.volume_max, step=device.volume_step)
 
 
-def member_snapshot(device: "DlnaDevice") -> MemberSnapshotDict:
-    return {
-        "name": device.name,
-        "ip": device.ip,
-        "model": device.model,
-        "capabilities_hash": capability_signature(device),
-    }
+def member_snapshot(device: "DlnaDevice") -> MemberSnapshot:
+    return MemberSnapshot(
+        name=device.name, ip=device.ip, model=device.model, capabilities_hash=capability_signature(device)
+    )
 
 
 def capability_signature(device: "DlnaDevice") -> str:
     fingerprint = {
         "services": sorted(device.services.keys()),
-        "volume": volume_meta(device),
+        "volume": volume_meta(device).model_dump(),
         "model": device.model,
         "extra": device.description.fingerprint.model_dump(by_alias=True, exclude_none=True),
     }
@@ -143,9 +135,11 @@ def capability_signature(device: "DlnaDevice") -> str:
     return uuid.uuid5(uuid.NAMESPACE_DNS, serialized).hex
 
 
-class CapabilitySnapshotDict(TypedDict):
-    services: list[str]
-    volume: VolumeMetaDict
+class CapabilitySnapshot(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    services: tuple[str, ...]
+    volume: VolumeMeta
     model: str
     capabilities_hash: str
-    members: list[str]
+    members: tuple[DeviceId, ...]

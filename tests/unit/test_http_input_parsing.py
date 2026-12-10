@@ -16,6 +16,7 @@ from sonoplay.core.ids import (
 from sonoplay.core.logging import LogLevel, parse_log_level
 from sonoplay.dlna.virtual.registry import RenameVirtualDevice, ReplaceVirtualDeviceMembers
 from sonoplay.settings import Settings
+from sonoplay.settings.datastore import Onboarding
 from sonoplay.web.routes.api import router as api_router
 from sonoplay.web.routes.dlna import router as dlna_router
 from sonoplay.web.routes.ui import ConfirmPin, LinkCommand, ShowLinkPage, link_command
@@ -130,12 +131,18 @@ def test_virtual_device_path_rejects_a_malformed_id(client: TestClient, method: 
 def test_onboarding_update_sets_completed_at_only_when_completed() -> None:
     now = datetime(2026, 1, 2, tzinfo=UTC)
 
-    assert OnboardingStateUpdate(completed=True).changes(now) == {"completed": True, "completed_at": now.isoformat()}
-    assert OnboardingStateUpdate(completed=False, steps={"a": 1}).changes(now) == {
-        "completed": False,
-        "steps": {"a": 1},
+    stored = Onboarding(steps={"kept": 1})
+
+    def changed(update: OnboardingStateUpdate) -> dict[str, object]:
+        return update.applied_to(stored, now).model_dump(exclude_unset=True)
+
+    assert changed(OnboardingStateUpdate(completed=True)) == {
+        "steps": {"kept": 1},
+        "completed": True,
+        "completed_at": now,
     }
-    assert OnboardingStateUpdate().changes(now) == {}
+    assert changed(OnboardingStateUpdate(completed=False, steps={"a": 1})) == {"completed": False, "steps": {"a": 1}}
+    assert changed(OnboardingStateUpdate()) == {"steps": {"kept": 1}}
 
 
 def test_link_form_rejects_a_pin_id_that_is_not_digits(client: TestClient) -> None:

@@ -5,12 +5,16 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
+from plex_factories import make_plex_lib, make_plex_server
 import pytest
 
+from sonoplay.core.ids import ClientId, DeviceId
 from sonoplay.dlna.renderer_replies import PositionInfo, TransportInfo
 from sonoplay.dlna.transport_state import TransportState
 from sonoplay.plex.adapters import PlexDlnaAdapter, TransportStateOverride, adapters
+from sonoplay.plex.companion import RepeatMode
 from sonoplay.plex.dlna_state import DlnaState
+from sonoplay.plex.server import PlexProtocol
 from sonoplay.plex.state_change import FieldChange, StateChange, StateField
 from sonoplay.plex.subscribe import TIMELINE_STOPPED, SubscribeManager
 from sonoplay.web.routes.player import timeline_poll
@@ -55,17 +59,11 @@ def make_adapter(make_fake_dlna: FakeDlnaFactory) -> AdapterFactory:
         adapter.state_changed = AsyncMock()
         adapter.wait_state_change_events = []
         adapter.no_notice = False
-        adapter.shuffle = 0
-        adapter.plex_lib = MagicMock()
-        adapter.plex_lib.get_info.return_value = {
-            "protocol": "http",
-            "address": "127.0.0.1",
-            "port": 32400,
-            "machineIdentifier": "pms-1",
-        }
+        adapter.shuffle = False
+        adapter.plex_lib = make_plex_lib(make_plex_server(address="127.0.0.1"))
         if has_queue:
             queue = MagicMock()
-            queue.repeat = 0
+            queue.repeat = RepeatMode.OFF
             queue.allow_shuffle = AsyncMock(return_value=False)
             queue.get_track_info = AsyncMock(
                 return_value={
@@ -127,7 +125,7 @@ async def test_subscriber_last_seen_refresh_and_ttl(make_fake_dlna: FakeDlnaFact
     mgr.subscribers = {}
 
     with patch("sonoplay.plex.subscribe.settings", SimpleNamespace(subscriber_ttl_seconds=300)):
-        await mgr.add_subscriber("target-1", "client-1", "10.0.0.2", 32400, "http", 1)
+        await mgr.add_subscriber("target-1", "client-1", "10.0.0.2", 32400, PlexProtocol.HTTP, 1)
         sub = mgr.get_subscriber("target-1", "client-1")
         assert sub is not None
 
@@ -143,7 +141,7 @@ async def test_subscriber_last_seen_refresh_and_ttl(make_fake_dlna: FakeDlnaFact
         assert mgr.cleanup_stale_subscribers() == 0
 
         sub.last_seen = stale_ts
-        await mgr.add_subscriber("target-1", "client-1", "10.0.0.99", 32500, "https", 3)
+        await mgr.add_subscriber("target-1", "client-1", "10.0.0.99", 32500, PlexProtocol.HTTPS, 3)
         same_sub = mgr.get_subscriber("target-1", "client-1")
         assert same_sub is sub
         assert same_sub.host == "10.0.0.99"
@@ -266,19 +264,9 @@ async def test_timeline_poll_caps_wait_and_touches_access_time(make_adapter: Ada
     adapter.no_notice = True
     old_access = adapter.state.last_access_time
 
-    request = SimpleNamespace(
-        url="http://127.0.0.1:8080/player/timeline/poll?commandID=7&wait=0",
-        query_params={},
-        headers={
-            "x-plex-target-client-identifier": "dev-poll",
-            "x-plex-client-identifier": "client-poll",
-        },
-        client=("127.0.0.1", 50000),
-    )
+    request = SimpleNamespace(url="http://127.0.0.1:8080/player/timeline/poll?commandID=7&wait=0")
 
     with (
-        patch("sonoplay.web.routes.player.guess_host_ip", AsyncMock()),
-        patch("sonoplay.web.validation.get_device_by_uuid", AsyncMock(return_value=adapter.dlna)),
         patch("sonoplay.web.routes.player.adapter_by_device", AsyncMock(return_value=adapter)),
         patch("sonoplay.web.routes.player.sub_man.msg_for_device", AsyncMock(return_value=None)),
         patch("sonoplay.web.routes.player.sub_man.notify_server_device", AsyncMock()),
@@ -288,10 +276,11 @@ async def test_timeline_poll_caps_wait_and_touches_access_time(make_adapter: Ada
     ):
         response = await timeline_poll(
             request=request,
-            commandID=7,
-            wait=0,
-            target_uuid="dev-poll",
-            client_uuid="client-poll",
+            command_id=7,
+            target=DeviceId("dev-poll"),
+            client=ClientId("client-poll"),
+            device=adapter.dlna,
+            wait=False,
         )
 
     assert response.status_code == 200

@@ -10,7 +10,9 @@ if TYPE_CHECKING:
     from sonoplay.plex.plex_lib import PlexLib
 
 from sonoplay.core.http import http_session
+from sonoplay.core.ids import PlexKey
 from sonoplay.dlna.didl import TRANSCODED_STREAM_MIME_TYPE, build_didl_lite_metadata, mime_type_for_container
+from sonoplay.plex.companion import RepeatMode
 from sonoplay.plex.models import PlexPlayQueuePage, PlexPlayQueueResponse, PlexTrack
 from sonoplay.settings import settings
 
@@ -20,7 +22,6 @@ UNLIMITED = math.inf
 
 MIN_QUEUE_GAP = 25
 
-DEFAULT_TRANSCODE_CLIENT_IDENTIFIER = "sonoplay-default"
 SONOS_PLAYABLE_UNIVERSAL_TRANSCODE_PATH = "/audio/:/transcode/universal/start.mp3"
 
 
@@ -50,7 +51,7 @@ class PlayQueue:
         self._selected_item_id = 0
         self._selected_offset = 0
         self.start_offset: int | None = None
-        self.repeat = 0
+        self.repeat = RepeatMode.OFF
 
     def _fetch_key(self) -> str:
         key = URL("http://x" + self.container_key).remove_query_params("own")
@@ -159,7 +160,7 @@ class PlayQueue:
     async def selected_track(self) -> PlexTrack:
         return await self.track(await self.selected_offset())
 
-    async def select_track_key(self, key: str) -> bool:
+    async def select_track_key(self, key: PlexKey) -> bool:
         await self.ensure_loaded()
         for idx, track in enumerate(self.tracks):
             if track.key == key:
@@ -167,17 +168,11 @@ class PlayQueue:
                 return True
         return False
 
-    def _transcode_client_identifier(self) -> str:
-        client_id = self.plex_lib.client_identifier
-        if not client_id and self.plex_lib.device:
-            client_id = self.plex_lib.device.uuid
-        return client_id or DEFAULT_TRANSCODE_CLIENT_IDENTIFIER
-
     def build_transcode_url(self, track: PlexTrack) -> str:
         rating_key = track.rating_key
         path_with_slashes_encoded = quote(f"/library/metadata/{rating_key}", safe="")
         unique_transcode_session_id = f"sonoplay-{uuid.uuid4().hex[:8]}"
-        client_id = self._transcode_client_identifier()
+        client_id = self.plex_lib.client_identifier
 
         parameters_plex_requires_to_accept_transcode = [
             f"path={path_with_slashes_encoded}",
@@ -213,10 +208,6 @@ class PlayQueue:
             return None
         if artwork_path.startswith(("http://", "https://")):
             return artwork_path
-        if self.plex_lib is None:
-            return None
-        if not settings.pms_address and not (self.plex_lib.protocol and self.plex_lib.address):
-            return None
         return self.plex_lib.build_url(artwork_path, token=True)
 
     @staticmethod

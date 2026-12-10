@@ -10,10 +10,11 @@ from urllib.parse import urljoin, urlparse
 import aiohttp
 from aiohttp import ClientConnectionError, ClientConnectorError
 
+from sonoplay.core.host_ip import host_ip_source
 from sonoplay.core.http import http_session
+from sonoplay.core.ids import ConnectionHost
 from sonoplay.core.tasks import spawn_on
 from sonoplay.dlna.device_events import announce_device_disconnected
-from sonoplay.dlna.discover import ensure_host_ip
 from sonoplay.dlna.quirks import get_device_quirks
 from sonoplay.dlna.renderer_replies import PositionInfo, TransportInfo, mute_from_soap, volume_from_soap
 from sonoplay.dlna.xml import (
@@ -373,8 +374,8 @@ class DlnaDeviceService:
 
     async def subscribe(self, timeout_sec: int | None = None, force: bool = False) -> bool | None:
         effective_timeout = self.effective_subscribe_timeout(timeout_sec)
-        host_ip = ensure_host_ip()
-        if host_ip is None:
+        callback_host = host_ip_source.callback_host()
+        if callback_host is None:
             logger.warning("dlna subscribe no host ip")
             return False
         if (
@@ -395,7 +396,7 @@ class DlnaDeviceService:
 
         if self.sid is not None and await self._renew(self.sid, effective_timeout, request_timeout):
             return True
-        return await self._subscribe_fresh(settings.dlna_callback_host or host_ip, effective_timeout, request_timeout)
+        return await self._subscribe_fresh(callback_host, effective_timeout, request_timeout)
 
     async def _renew(self, sid: str, effective_timeout: int, request_timeout: aiohttp.ClientTimeout) -> bool:
         renew_headers = {
@@ -419,7 +420,7 @@ class DlnaDeviceService:
         return False
 
     async def _subscribe_fresh(
-        self, callback_host: str, effective_timeout: int, request_timeout: aiohttp.ClientTimeout
+        self, callback_host: ConnectionHost, effective_timeout: int, request_timeout: aiohttp.ClientTimeout
     ) -> bool:
         headers = {
             "Cache-Control": "no-cache",

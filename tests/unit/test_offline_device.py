@@ -1,9 +1,10 @@
 from collections.abc import Iterator
 from unittest.mock import AsyncMock, patch
 
+from dlna_factories import make_dlna_device
 import pytest
 
-from sonoplay.dlna.dlna_device import DlnaDevice, devices
+from sonoplay.dlna.dlna_device import devices
 from sonoplay.plex.adapters import adapters
 from sonoplay.plex.subscribe import sub_man
 from sonoplay.settings import settings
@@ -19,9 +20,8 @@ def restored_device_registry() -> Iterator[None]:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("restored_device_registry")
 async def test_removal_never_recreates_an_adapter_or_removes_a_replacement() -> None:
-    old = DlnaDevice("http://renderer.example/description")
-    replacement = DlnaDevice(old.location_url)
-    old.uuid = replacement.uuid = "test-renderer"
+    old = make_dlna_device("http://renderer.example/description", udn="test-renderer")
+    replacement = make_dlna_device(old.location_url, udn="test-renderer")
     devices.append(old)
 
     with (

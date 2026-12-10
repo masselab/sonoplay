@@ -3,6 +3,7 @@ from collections.abc import Iterator
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from dlna_factories import make_dlna_device
 import pytest
 
 from sonoplay.core.tasks import cancel_background_tasks, spawn
@@ -74,7 +75,7 @@ async def test_group_exposes_a_plain_percentage_volume_range() -> None:
 async def test_group_volume_reads_back_what_was_set_on_mixed_range_members() -> None:
     group = _group(heterogeneous=True)
     members = [_member("uuid:a", 60, 30), _member("uuid:b", 100, 50)]
-    group._resolve_members = AsyncMock(return_value=(members, []))
+    group._resolve_members = MagicMock(return_value=(members, []))
 
     volume = await group.get_volume()
 
@@ -124,14 +125,13 @@ def restored_device_registry() -> Iterator[None]:
     lifecycle._gdm_by_uuid.update(gdm_before)
 
 
-async def _discovered_kitchen(self: DlnaDevice) -> None:
-    self.uuid = "uuid:moved"
-    self.name = "Kitchen"
+def _discovered_kitchen(location: str) -> DlnaDevice:
+    return make_dlna_device(location, udn="uuid:moved", name="Kitchen")
 
 
 async def _discover_kitchen_at(location: str, *, old_location_answers: bool) -> None:
     with (
-        patch.object(DlnaDevice, "get_data", _discovered_kitchen),
+        patch.object(DlnaDevice, "load", AsyncMock(side_effect=_discovered_kitchen)),
         patch.object(DlnaDevice, "loop_subscribe", AsyncMock()),
         patch("sonoplay.web.lifecycle._answers_at_its_location", AsyncMock(return_value=old_location_answers)),
         patch("sonoplay.web.lifecycle.adapter_by_device", AsyncMock(return_value=MagicMock())),
@@ -142,8 +142,7 @@ async def _discover_kitchen_at(location: str, *, old_location_answers: bool) -> 
 
 
 def _registered_kitchen(location: str) -> DlnaDevice:
-    old = DlnaDevice(location)
-    old.uuid = "uuid:moved"
+    old = make_dlna_device(location, udn="uuid:moved")
     old.remove_self = AsyncMock(side_effect=lambda: devices.remove(old))
     devices.append(old)
     return old

@@ -1,7 +1,8 @@
+from dlna_factories import make_dlna_device
 import pytest
 
 from sonoplay.core.ids import TrackUri, parse_track_uri
-from sonoplay.dlna.dlna_device import DlnaDevice, DlnaDeviceService
+from sonoplay.dlna.dlna_device import DlnaDeviceService
 from sonoplay.dlna.renderer_replies import (
     PositionInfo,
     TransportChangeEvent,
@@ -64,7 +65,8 @@ def test_mute_reply_accepts_each_upnp_boolean_form(reported: str | None, expecte
     ("reported", "expected"), [("Play,Stop,Seek", True), ("Stop,Seek", False), ("", False), (None, False)]
 )
 def test_transport_actions_reply_tells_whether_play_is_allowed(reported: str | None, expected: bool) -> None:
-    assert play_allowed_from_soap({"Actions": reported}) is expected
+    out_args = {} if reported is None else {"Actions": reported}
+    assert play_allowed_from_soap(out_args) is expected
 
 
 def _notify(*properties: str) -> bytes:
@@ -154,11 +156,7 @@ class _ClientReplying:
 
 
 def _service() -> DlnaDeviceService:
-    device = DlnaDevice("http://10.0.0.5:1400/description.xml")
-    device.name = "Renderer"
-    service = DlnaDeviceService({"serviceType": UPNP_AVT_SERVICE_TYPE, "controlURL": "/ctl"}, device)
-    service._spec_info = {"scpd": {"actionList": {"action": {"name": "GetPositionInfo"}}}}
-    return service
+    return make_dlna_device(av_transport_actions=("GetPositionInfo",)).av_transport
 
 
 def _envelope(body: str) -> str:

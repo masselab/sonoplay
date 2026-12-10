@@ -13,10 +13,10 @@ async def test_discovery_cache_expires_and_evicts_old_entries(monkeypatch: pytes
         patch.object(server, "_DISCOVERY_ERROR_LIMIT", 2),
         patch.object(server, "_DISCOVERY_ERROR_TTL", 5),
         patch.object(server.time, "monotonic", return_value=10) as clock,
-        patch.object(server.DlnaDevice, "get_data", new_callable=AsyncMock) as get_data,
+        patch.object(server.DlnaDevice, "load", new_callable=AsyncMock) as load,
         patch.object(server.logger, "log") as log,
     ):
-        get_data.side_effect = OSError("test renderer unavailable")
+        load.side_effect = OSError("test renderer unavailable")
         first = "http://renderer.example/first"
         await server.on_new_dlna_device(first)
         await server.on_new_dlna_device(first)

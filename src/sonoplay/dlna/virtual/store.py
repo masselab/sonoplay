@@ -11,7 +11,6 @@ import uuid
 from pydantic import Strict, TypeAdapter, with_config
 
 from sonoplay.dlna.dlna_device import DlnaDevice
-from sonoplay.dlna.xml import XmlElement
 from sonoplay.settings import quarantine_corrupt_file, settings
 from sonoplay.settings.datastore import WRITTEN_BY_US, JsonValue, validate_keeping_valid_fields
 
@@ -58,9 +57,6 @@ class VirtualDeviceDefDict(TypedDict):
     updated_at: str
     is_heterogeneous: bool
     member_capabilities: dict[str, MemberCapabilityDict]
-
-
-_FINGERPRINTED_DESCRIPTION_KEYS = ("X_DLNACAP", "X_DLNADOC", "modelName", "modelDescription")
 
 
 def now_iso() -> str:
@@ -137,15 +133,11 @@ def member_snapshot(device: "DlnaDevice") -> MemberSnapshotDict:
 
 
 def capability_signature(device: "DlnaDevice") -> str:
-    device_block = device.info.get("device", {}) if device.info is not None else {}
-    extra: XmlElement = {}
-    if isinstance(device_block, dict):
-        extra = {key: device_block[key] for key in _FINGERPRINTED_DESCRIPTION_KEYS if key in device_block}
     fingerprint = {
         "services": sorted(device.services.keys()),
         "volume": volume_meta(device),
         "model": device.model,
-        "extra": extra,
+        "extra": device.description.fingerprint.model_dump(by_alias=True, exclude_none=True),
     }
     serialized = json.dumps(fingerprint, sort_keys=True, default=str)
     return uuid.uuid5(uuid.NAMESPACE_DNS, serialized).hex

@@ -18,7 +18,7 @@ class NowPlayingTrackDict(TypedDict):
     plex_web_url: NotRequired[str]
 
 
-def now_playing_track(track: PlexTrack, plex_lib: PlexLib | None) -> NowPlayingTrackDict:
+def now_playing_track(track: PlexTrack, plex_lib: PlexLib) -> NowPlayingTrackDict:
     summary: NowPlayingTrackDict = {
         "title": track.title,
         "artist": track.artist,
@@ -31,16 +31,17 @@ def now_playing_track(track: PlexTrack, plex_lib: PlexLib | None) -> NowPlayingT
         "grandparentRatingKey": track.artist_rating_key,
         "parentRatingKey": track.album_rating_key,
     }
-    if plex_lib and plex_lib.protocol and plex_lib.address and plex_lib.machine_id:
+    server = plex_lib.server
+    if server is not None:
         summary["plex_web_url"] = (
-            f"{plex_lib.protocol}://{plex_lib.address}:{plex_lib.port}/web/index.html#!/server/"
-            f"{plex_lib.machine_id}/details?key={track.key}"
+            f"{server.protocol}://{server.address}:{server.port}/web/index.html#!/server/"
+            f"{server.machine_identifier}/details?key={track.key}"
         )
     return summary
 
 
-def artwork_urls(track: PlexTrack, plex_lib: PlexLib | None) -> list[str]:
-    if not (plex_lib and plex_lib.protocol and plex_lib.address):
+def artwork_urls(track: PlexTrack, plex_lib: PlexLib) -> list[str]:
+    if plex_lib.server is None:
         return []
     paths = (track.thumb, track.art, track.artist_thumb, track.album_thumb)
     return [plex_lib.build_url(path, token=True) for path in paths if path]

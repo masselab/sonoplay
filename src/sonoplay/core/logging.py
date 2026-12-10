@@ -1,13 +1,22 @@
+from enum import StrEnum
 import logging
 import re
 import sys
 from typing import override
 
+
+class LogLevel(StrEnum):
+    DEBUG = "DEBUG"
+    INFO = "INFO"
+    WARNING = "WARNING"
+    ERROR = "ERROR"
+
+
 _LEVELS = {
-    "DEBUG": logging.DEBUG,
-    "INFO": logging.INFO,
-    "WARNING": logging.WARNING,
-    "ERROR": logging.ERROR,
+    LogLevel.DEBUG: logging.DEBUG,
+    LogLevel.INFO: logging.INFO,
+    LogLevel.WARNING: logging.WARNING,
+    LogLevel.ERROR: logging.ERROR,
 }
 _TOKEN_IN_URL = re.compile(r"""(\bX-Plex-Token=)[^&\s"'<>]+""", re.IGNORECASE)
 _TOKEN_IN_MAPPING = re.compile(r"""(\bX-Plex-Token["']\s*:\s*)(["'])[^"']*\2""", re.IGNORECASE)
@@ -37,16 +46,21 @@ def _redact_tokens_in_existing_handlers_keeping_their_format(root: logging.Logge
                 handler.setFormatter(_RedactingFormatter(handler.formatter))
 
 
-def apply_log_level(level: str) -> None:
+def parse_log_level(raw: str) -> LogLevel:
+    level = LogLevel.__members__.get(raw.strip().upper())
+    if level is None:
+        logging.getLogger(__name__).warning("Unrecognized LOG_LEVEL %r, using INFO", raw)
+        return LogLevel.INFO
+    return level
+
+
+def apply_log_level(level: LogLevel) -> None:
     root = logging.getLogger()
     _redact_tokens_in_existing_handlers_keeping_their_format(root)
-    configured_level = _LEVELS.get(level.strip().upper())
-    root.setLevel(configured_level or logging.INFO)
-    if configured_level is None:
-        logging.getLogger(__name__).warning("Unrecognized LOG_LEVEL, using INFO")
+    root.setLevel(_LEVELS[level])
 
 
-def configure_logging(level: str = "INFO") -> None:
+def configure_logging(level: LogLevel = LogLevel.INFO) -> None:
     logging.basicConfig(
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",

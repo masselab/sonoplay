@@ -1,5 +1,6 @@
 from fastapi.responses import Response
 
+from sonoplay.core.ids import DeviceId
 from sonoplay.dlna.dlna_device import DlnaDevice
 from sonoplay.dlna.registry import get_device_by_uuid
 from sonoplay.dlna.virtual.devices import VirtualDlnaDevice
@@ -11,23 +12,21 @@ XML_HEADER = '<?xml version="1.0" encoding="UTF-8"?>\n'
 XML_OK = XML_HEADER + '<Response code="200" status="OK"/>'
 
 
-async def build_response(
-    content: str,
-    device: DlnaDevice | VirtualDlnaDevice | None = None,
-    target_uuid: str | None = None,
-    headers: dict[str, str] | None = None,
-) -> Response:
+def _unknown_target_headers(device_id: DeviceId) -> dict[str, str]:
+    return {
+        "Accept": "*/*",
+        "Connection": "keep-alive",
+        "Accept-Language": "en",
+        "X-Plex-Client-Identifier": device_id,
+    }
+
+
+def device_response(content: str, device: DlnaDevice | VirtualDlnaDevice) -> Response:
+    return Response(content=content, headers=plex_server_response_headers(device))
+
+
+async def target_response(content: str, device_id: DeviceId) -> Response:
+    device = await get_device_by_uuid(device_id)
     if device is None:
-        if target_uuid is None:
-            raise Exception("device and target uuid cannot both be none")
-        device = await get_device_by_uuid(target_uuid)
-        if device is None and headers is None:
-            headers = {
-                "Accept": "*/*",
-                "Connection": "keep-alive",
-                "Accept-Language": "en",
-                "X-Plex-Client-Identifier": target_uuid,
-            }
-    if headers is None and device is not None:
-        headers = plex_server_response_headers(device)
-    return Response(content=content, headers=headers)
+        return Response(content=content, headers=_unknown_target_headers(device_id))
+    return device_response(content, device)

@@ -7,6 +7,7 @@ import time
 import aiohttp
 
 from sonoplay.core.http import http_session
+from sonoplay.core.ids import ClientId, DeviceId
 from sonoplay.dlna.device_events import on_device_disconnected
 from sonoplay.dlna.dlna_device import DlnaDevice, devices
 from sonoplay.dlna.registry import get_device_by_uuid
@@ -15,6 +16,7 @@ from sonoplay.dlna.virtual.registry import list_virtual_devices
 from sonoplay.plex.adapters import AdapterStateDict, adapter_by_device, adapters
 from sonoplay.plex.headers import pms_header, subscriber_send_headers
 from sonoplay.plex.play_state import PlexPlayState
+from sonoplay.plex.server import PlexProtocol
 from sonoplay.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -126,16 +128,16 @@ class SubscribeManager:
             if removed > 0:
                 logger.info("Cleaned up %d stale subscriber(s)", removed)
 
-    def get_subscriber(self, target_uuid: str, client_uuid: str) -> "Subscriber | None":
+    def get_subscriber(self, target_uuid: DeviceId, client_uuid: ClientId) -> "Subscriber | None":
         return next((s for s in self.subscribers.get(target_uuid, []) if s.uuid == client_uuid), None)
 
-    def update_command_id(self, target_uuid: str, client_uuid: str, command_id: int) -> None:
+    def update_command_id(self, target_uuid: DeviceId, client_uuid: ClientId, command_id: int) -> None:
         s = self.get_subscriber(target_uuid, client_uuid)
         if s is not None:
             s.command_id = command_id
             s.last_seen = datetime.now(UTC)
 
-    def touch_subscriber(self, uuid: str) -> None:
+    def touch_subscriber(self, uuid: ClientId) -> None:
         now = datetime.now(UTC)
         for subs in self.subscribers.values():
             for sub in subs:
@@ -144,7 +146,13 @@ class SubscribeManager:
                     sub.reset_backoff()
 
     async def add_subscriber(
-        self, target_uuid: str, client_uuid: str, host: str, port: int, protocol: str = "http", command_id: int = 0
+        self,
+        target_uuid: DeviceId,
+        client_uuid: ClientId,
+        host: str,
+        port: int,
+        protocol: PlexProtocol = PlexProtocol.HTTP,
+        command_id: int = 0,
     ) -> None:
         logger.info("add sub %s to %s", client_uuid, target_uuid)
         s = self.get_subscriber(target_uuid, client_uuid)
@@ -154,7 +162,7 @@ class SubscribeManager:
         subs = self.subscribers.setdefault(target_uuid, [])
         subs.append(Subscriber(client_uuid, host, port, self, protocol, command_id))
 
-    async def remove_subscriber(self, uuid: str, target_uuid: str | None = None) -> None:
+    async def remove_subscriber(self, uuid: ClientId, target_uuid: DeviceId | None = None) -> None:
         logger.info("remove sub %s from %s", uuid, target_uuid)
         for tu in [target_uuid] if target_uuid is not None else list(self.subscribers.keys()):
             subs = self.subscribers.get(tu, [])
@@ -301,11 +309,11 @@ class Subscriber:
 
     def __init__(
         self,
-        uuid: str,
+        uuid: ClientId,
         host: str,
         port: int,
         manager: SubscribeManager,
-        protocol: str = "http",
+        protocol: PlexProtocol = PlexProtocol.HTTP,
         command_id: int = 0,
     ) -> None:
         self.uuid = uuid
@@ -323,7 +331,7 @@ class Subscriber:
         self.consecutive_errors = 0
         self._backoff_until = 0.0
 
-    def update_connection(self, host: str, port: int, protocol: str, command_id: int) -> None:
+    def update_connection(self, host: str, port: int, protocol: PlexProtocol, command_id: int) -> None:
         self.host = host
         self.port = port
         self.protocol = protocol

@@ -5,11 +5,20 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import ClassVar, TextIO
+from typing import Annotated, ClassVar, TextIO
 
-from pydantic import PrivateAttr
-from pydantic_settings import BaseSettings
+from pydantic import AliasChoices, BeforeValidator, Field, PrivateAttr
+from pydantic_settings import BaseSettings, NoDecode
 
+from sonoplay.core.ids import (
+    ConnectionHost,
+    HostIp,
+    LocationUrl,
+    parse_connection_host,
+    parse_host_ip,
+    parse_location_url,
+)
+from sonoplay.core.logging import LogLevel, parse_log_level
 from sonoplay.settings.datastore import (
     META_KEY,
     SONOS_MAX_SAMPLE_RATE_HZ,
@@ -68,22 +77,74 @@ def quarantine_corrupt_file(path: Path) -> None:
     logger.error("%s is not valid JSON; moved it to %s and starting from an empty store", path, quarantined)
 
 
+def _configured_host_ip(raw: str | None) -> HostIp | None:
+    if raw is None:
+        return None
+    host_ip = parse_host_ip(raw)
+    if host_ip is None and raw.strip() not in ("", "0.0.0.0"):
+        logger.warning("ignoring HOST_IP %r: not an IP address", raw)
+    return host_ip
+
+
+def _configured_location_url(raw: str | None) -> LocationUrl | None:
+    if raw is None:
+        return None
+    location_url = parse_location_url(raw)
+    if location_url is None and raw.strip():
+        logger.warning("ignoring LOCATION_URL %r: not an http(s) URL with a host", raw)
+    return location_url
+
+
+def _blank_as_none(raw: str | None) -> str | None:
+    return None if raw is None else raw.strip() or None
+
+
+DEFAULT_PRODUCT = "SonoPlay"
+
+
+def _product_or_default(raw: str) -> str:
+    return raw.strip() or DEFAULT_PRODUCT
+
+
+def _configured_connection_host(env_name: str) -> Callable[[str | None], ConnectionHost | None]:
+    def parse(raw: str | None) -> ConnectionHost | None:
+        if raw is None or not raw.strip():
+            return None
+        host = parse_connection_host(raw)
+        if host is None:
+            logger.warning("ignoring %s %r: not an IP address or host name", env_name, raw)
+        return host
+
+    return parse
+
+
+def _parse_connection_hosts(raw: str) -> tuple[ConnectionHost, ...]:
+    hosts: list[ConnectionHost] = []
+    for entry in filter(None, (part.strip() for part in raw.split(","))):
+        host = parse_connection_host(entry)
+        if host is None:
+            logger.warning("ignoring EXTRA_CONNECTION_HOSTS entry %r: not an IP address or host name", entry)
+            continue
+        hosts.append(host)
+    return tuple(dict.fromkeys(hosts))
+
+
 class Settings(BaseSettings):
     datastore: ClassVar[JSONDataStore]
     _data_cache: DataFileContents | None = PrivateAttr(default=None)
     http_port: int = 32488
-    log_level: str = "INFO"
-    host_ip: str | None = None
-    product: str = "SonoPlay"
+    log_level: Annotated[LogLevel, BeforeValidator(parse_log_level)] = LogLevel.INFO
+    host_ip: Annotated[HostIp | None, BeforeValidator(_configured_host_ip)] = None
+    product: Annotated[str, BeforeValidator(_product_or_default)] = DEFAULT_PRODUCT
     aliases: str = ""
-    location_url: str | None = None
+    location_url: Annotated[LocationUrl | None, BeforeValidator(_configured_location_url)] = None
     version: str = "1"
     platform: str = "Linux"
     platform_version: str = "1"
-    client_device: str | None = None
+    client_device: Annotated[str | None, BeforeValidator(_blank_as_none)] = None
     client_device_name: str | None = None
-    client_model: str | None = None
-    client_profile: str | None = None
+    client_model: Annotated[str | None, BeforeValidator(_blank_as_none)] = None
+    client_profile: Annotated[str | None, BeforeValidator(_blank_as_none)] = None
     plex_notify_interval: float = 0.5
     config_path: str = "config"
     data_file_name: str = "data.json"
@@ -100,9 +161,19 @@ class Settings(BaseSettings):
     dlna_subscribe_timeout: int = 120
     adapter_idle_interval: int = 60
     pin_cache_max_size: int = 100
-    pms_address: str | None = None
-    extra_connection_host: str | None = None
-    dlna_callback_host: str | None = None
+    pms_address: Annotated[ConnectionHost | None, BeforeValidator(_configured_connection_host("PMS_ADDRESS"))] = None
+    extra_connection_hosts: Annotated[
+        tuple[ConnectionHost, ...],
+        NoDecode,
+        BeforeValidator(_parse_connection_hosts),
+        Field(
+            validate_default=False,
+            validation_alias=AliasChoices("extra_connection_hosts", "extra_connection_host"),
+        ),
+    ] = ()
+    dlna_callback_host: Annotated[
+        ConnectionHost | None, BeforeValidator(_configured_connection_host("DLNA_CALLBACK_HOST"))
+    ] = None
 
     def dlna_name_alias(self, uuid: str, name: str, ip: str) -> str:
         alias = self._device_record(uuid).get("alias")

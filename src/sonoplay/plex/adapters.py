@@ -33,21 +33,23 @@ import time
 from typing import TYPE_CHECKING, Optional, TypedDict
 import weakref
 
-from starlette.datastructures import QueryParams
-
+from sonoplay.core.host_ip import host_ip_source
 from sonoplay.core.http import http_session
+from sonoplay.core.ids import PlexKey
 from sonoplay.core.tasks import spawn
 from sonoplay.dlna.device_events import announce_device_disconnected
 from sonoplay.dlna.quirks import get_device_quirks
 from sonoplay.dlna.renderer_replies import TransportChangeEvent
 from sonoplay.dlna.transport_state import TransportState
 from sonoplay.dlna.volume import convert_volume
+from sonoplay.plex.companion import RepeatMode
 from sonoplay.plex.dlna_state import DlnaState
 from sonoplay.plex.headers import pms_header
 from sonoplay.plex.models import PlexTrack
 from sonoplay.plex.play_queue import PlayQueue
 from sonoplay.plex.play_state import PlexPlayState
 from sonoplay.plex.plex_lib import PlexLib
+from sonoplay.plex.server import PlexServer
 from sonoplay.plex.state_change import StateChange, StateChangeWaiter, StateField
 from sonoplay.settings import settings
 from sonoplay.settings.datastore import DeviceStatus
@@ -104,7 +106,7 @@ class AdapterStateDict(TypedDict, total=False):
     parentThumb: str | None
     protocol: str
     address: str
-    port: int | str
+    port: int
     machineIdentifier: str
     itemType: str
 
@@ -137,16 +139,11 @@ def _persist_stats[**P, R](fn: Callable[P, R], *args: P.args, **kwargs: P.kwargs
     _stats_io_executor.submit(fn, *args, **kwargs).add_done_callback(_log_stats_persistence_failure)
 
 
-async def adapter_by_device(
-    device: "DlnaDevice | VirtualDlnaDevice",
-    query_params: QueryParams | None = None,
-) -> "PlexDlnaAdapter":
+async def adapter_by_device(device: "DlnaDevice | VirtualDlnaDevice") -> "PlexDlnaAdapter":
     async with _adapters_lock:
         adapter = adapters.get(device.uuid)
         if adapter is None:
-            adapter = adapters[device.uuid] = PlexDlnaAdapter(device, query_params)
-        elif query_params is not None:
-            adapter.plex_lib.update(query_params)
+            adapter = adapters[device.uuid] = PlexDlnaAdapter(device)
         return adapter
 
 
@@ -208,18 +205,13 @@ class PlexDlnaAdapter:
     PAUSE_RETRY_SECONDS = 2.0
     PREV_RESTARTS_TRACK_AFTER_MS = 5000
 
-    def __init__(self, dlna: "DlnaDevice | VirtualDlnaDevice", query: QueryParams | None = None) -> None:
+    def __init__(self, dlna: "DlnaDevice | VirtualDlnaDevice") -> None:
         logger.info("init adapter for %s in thread %s", dlna, current_thread().name)
         self.dlna = dlna
-        self.plex_lib = PlexLib()
-        self.plex_lib.device = self.dlna
-        if query is not None:
-            self.plex_lib.update(query)
-        if not self.plex_lib.client_identifier:
-            self.plex_lib.client_identifier = self.dlna.uuid
+        self.plex_lib = PlexLib(self.dlna)
         self.queue: PlayQueue | None = None
         self.state: DlnaState = DlnaState(self, self.state_changed_callback)
-        self.shuffle = 0
+        self.shuffle = False
         self.plex_bind_token = settings.get_token_for_uuid(self.dlna.uuid)
         self.no_notice = False
         self.loop = asyncio.get_running_loop()
@@ -454,11 +446,11 @@ class PlexDlnaAdapter:
         queue = self.queue
         if queue is None:
             return
-        if queue.repeat == 1:
+        if queue.repeat is RepeatMode.ONE:
             await self.play_selected_queue_item()
             return
         on_last_track = await queue.selected_offset() >= await queue.total_count() - 1
-        if queue.repeat == 2 and on_last_track and self.shuffle == 0:
+        if queue.repeat is RepeatMode.ALL and on_last_track and not self.shuffle:
             await queue.set_selected_offset(0)
             await self.play_selected_queue_item()
             return
@@ -747,17 +739,9 @@ class PlexDlnaAdapter:
             "ip": self.dlna.ip,
         }
 
-    async def play_media(
-        self,
-        container_key: str,
-        key: str | None = None,
-        offset: int = 0,
-        paused: bool = False,
-        query_params: QueryParams | None = None,
-    ) -> None:
+    async def play_media(self, container_key: str, server: PlexServer, offset: int = 0, paused: bool = False) -> None:
         self.state.touch_access_time()
-        if query_params is not None:
-            self.plex_lib.update(query_params)
+        self.plex_lib.connect(server)
 
         controller = self.virtual_controller()
         if controller is not None:
@@ -999,7 +983,7 @@ class PlexDlnaAdapter:
         current_offset = await queue.selected_offset()
         total_count = await queue.total_count()
 
-        if self.shuffle > 0 and await queue.allow_shuffle():
+        if self.shuffle and await queue.allow_shuffle():
             shuffled_offset = await self._shuffled_offset(queue, total_count)
             if shuffled_offset is None:
                 await self.stop()
@@ -1041,7 +1025,7 @@ class PlexDlnaAdapter:
             return None
         return (queue.start_offset or 0) + random.randrange(available_count)
 
-    async def skip_to_track(self, key: str) -> None:
+    async def skip_to_track(self, key: PlexKey) -> None:
         if self.queue is None:
             return
         if not await self.queue.select_track_key(key):
@@ -1114,13 +1098,13 @@ class PlexDlnaAdapter:
             logger.debug("Plex TV connection loop cancelled for %s", self.dlna.name)
 
     async def update_plex_tv_connection(self) -> None:
-        if not settings.host_ip:
+        hosts = host_ip_source.plex_tv_connection_hosts()
+        if not hosts:
             return
         if not self.plex_bind_token:
             self.plex_bind_token = settings.get_token_for_uuid(self.dlna.uuid)
             if not self.plex_bind_token:
                 return
-        hosts = dict.fromkeys(host for host in (settings.host_ip, settings.extra_connection_host) if host)
         conn = [("Connection[][uri]", f"http://{host}:{settings.http_port}") for host in hosts]
         async with http_session().put(
             f"https://plex.tv/devices/{self.dlna.uuid}?X-Plex-Token={self.plex_bind_token}",
@@ -1157,7 +1141,7 @@ class PlexDlnaAdapter:
         return PLEX_STATE_BY_TRANSPORT_STATE.get(transport_state) if transport_state is not None else None
 
     async def get_pms_state(self) -> dict[str, str | int]:
-        pms_state: dict[str, str | int] = {"X-Plex-Token": self.plex_lib.token}
+        pms_state: dict[str, str | int] = {"X-Plex-Token": self.plex_lib.connected_server().token}
         for key, value in (await self.get_state()).items():
             if key in PMS_TIMELINE_KEYS and isinstance(value, (str, int)):
                 pms_state[key] = value
@@ -1169,18 +1153,16 @@ class PlexDlnaAdapter:
         idle = self.state.state in (TransportState.STOPPED, TransportState.NO_MEDIA_PRESENT, None)
         if idle and not self.is_changing_track:
             return {}
-        lib_info = self.plex_lib.get_info()
-        shuffle = self.shuffle
-        if shuffle > 0 and not await self.queue.allow_shuffle():
-            shuffle = 0
+        server = self.plex_lib.connected_server()
+        shuffle = self.shuffle and await self.queue.allow_shuffle()
         track_info = await self.queue.get_track_info()
         state: AdapterStateDict = {
             "state": self.plex_state,
             "time": self.state.elapsed,
             "volume": self._reported_volume(),
             "mute": "1" if self.state.muted else "0",
-            "shuffle": shuffle,
-            "repeat": self.queue.repeat,
+            "shuffle": int(shuffle),
+            "repeat": int(self.queue.repeat),
             "duration": track_info["duration"],
             "key": track_info["key"],
             "ratingKey": track_info["ratingKey"],
@@ -1195,10 +1177,10 @@ class PlexDlnaAdapter:
             "art": track_info["art"],
             "grandparentThumb": track_info["grandparentThumb"],
             "parentThumb": track_info["parentThumb"],
-            "protocol": lib_info["protocol"],
-            "address": lib_info["address"],
-            "port": lib_info["port"],
-            "machineIdentifier": lib_info["machineIdentifier"],
+            "protocol": server.protocol,
+            "address": server.address,
+            "port": server.port,
+            "machineIdentifier": server.machine_identifier,
         }
         if self._transport_state_override:
             state["state"] = PlexPlayState.PAUSED if self._active_operation_target_paused else PlexPlayState.PLAYING

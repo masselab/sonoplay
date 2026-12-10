@@ -6,6 +6,7 @@ import time
 import aiohttp
 
 from sonoplay.core.http import http_session
+from sonoplay.core.ids import PinId
 from sonoplay.dlna.xml import parse_xml, text
 from sonoplay.plex.headers import PlexDeviceLike, pms_header
 from sonoplay.settings import settings
@@ -96,7 +97,7 @@ def clear_pin_cache(uuid: str) -> None:
     _pin_cache.pop(uuid, None)
 
 
-async def check_pin(pin_id: str | int, device: PlexDeviceLike) -> str | None:
+async def check_pin(pin_id: PinId, device: PlexDeviceLike) -> str | None:
     try:
         timeout = aiohttp.ClientTimeout(total=settings.http_timeout_plex_tv)
         async with http_session().get(

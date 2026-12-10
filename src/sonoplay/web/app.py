@@ -62,8 +62,5 @@ async def handle_device_unreachable(request: Request, exc: ClientConnectionError
     )
 
 
-def start_plex_server(port: int | None = None) -> None:
-    if port is None:
-        port = settings.http_port
-
-    uvicorn.run("sonoplay.web.app:plex_server", host="0.0.0.0", port=port)
+def start_plex_server() -> None:
+    uvicorn.run("sonoplay.web.app:plex_server", host="0.0.0.0", port=settings.http_port)

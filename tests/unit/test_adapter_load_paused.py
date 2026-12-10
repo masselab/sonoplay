@@ -3,11 +3,13 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from sonoplay.core.ids import TrackUri
 from sonoplay.dlna.renderer_replies import PositionInfo, TransportInfo
 from sonoplay.dlna.transport_state import TransportState
 from sonoplay.plex.adapters import PlexDlnaAdapter
+from sonoplay.plex.state_change import StateUpdate
 
-URI = "http://pms/library/parts/2144/file.flac"
+URI = TrackUri("http://pms/library/parts/2144/file.flac")
 OFFSET_MS = 21699
 OFFSET_TARGET = str(timedelta(milliseconds=OFFSET_MS))
 
@@ -20,7 +22,7 @@ class RendererThatForgetsSeekWhileStoppedAndPausesOnlyWhilePlaying:
         self.commands: list[str] = []
         self.polls_before_playing = 0
 
-    async def set_av_transport_uri(self, uri: str, metadata: str) -> None:
+    async def set_av_transport_uri(self, uri: TrackUri, metadata: str) -> None:
         self.commands.append("SetAVTransportURI")
         self.state = TransportState.STOPPED
 
@@ -55,7 +57,11 @@ class RendererThatForgetsSeekWhileStoppedAndPausesOnlyWhilePlaying:
         return TransportInfo(state=self.state)
 
     async def get_position_info(self) -> PositionInfo:
-        return PositionInfo(track_uri=URI, elapsed=self.elapsed, track_duration=timedelta(minutes=4))
+        return PositionInfo(
+            track_uri=URI,
+            elapsed_ms=int(self.elapsed.total_seconds() * 1000),
+            track_duration_ms=int(timedelta(minutes=4).total_seconds() * 1000),
+        )
 
 
 @pytest.fixture
@@ -79,7 +85,7 @@ async def test_paused_transfer_leaves_renderer_paused_not_stopped(adapter, rende
     await adapter._issue_transport_commands(URI, offset=OFFSET_MS, paused=True)
 
     assert renderer.state == TransportState.PAUSED_PLAYBACK
-    adapter.state.update.assert_called_with(state=TransportState.PAUSED_PLAYBACK)
+    adapter.state.update.assert_called_with(StateUpdate(state=TransportState.PAUSED_PLAYBACK))
 
 
 async def test_transfer_resumes_at_offset_when_play_restarts_track(adapter, renderer):

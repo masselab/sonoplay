@@ -8,14 +8,14 @@ import aiohttp
 from plex_factories import make_plex_lib, make_plex_server
 import pytest
 
-from sonoplay.core.ids import ClientId, DeviceId
-from sonoplay.dlna.renderer_replies import PositionInfo, TransportInfo
+from sonoplay.core.ids import ClientId, DeviceId, TrackUri
+from sonoplay.dlna.renderer_replies import PositionInfo
 from sonoplay.dlna.transport_state import TransportState
 from sonoplay.plex.adapters import PlexDlnaAdapter, TransportStateOverride, adapters
 from sonoplay.plex.companion import RepeatMode
 from sonoplay.plex.dlna_state import DlnaState
 from sonoplay.plex.server import PlexProtocol
-from sonoplay.plex.state_change import FieldChange, StateChange, StateField
+from sonoplay.plex.state_change import FieldChange, PolledTransport, StateChange, StateField
 from sonoplay.plex.subscribe import TIMELINE_STOPPED, SubscribeManager
 from sonoplay.web.routes.player import timeline_poll
 
@@ -291,7 +291,7 @@ async def test_timeline_poll_caps_wait_and_touches_access_time(make_adapter: Ada
 
 
 @pytest.mark.asyncio
-async def test_dlna_state_check_ignores_empty_state_and_callback_runs_on_adapter_loop(
+async def test_dlna_state_check_without_transport_reply_and_callback_runs_on_adapter_loop(
     make_adapter: AdapterFactory,
 ) -> None:
     adapter = make_adapter(uuid="dev-check", state_str="PLAYING", has_queue=True)
@@ -300,12 +300,12 @@ async def test_dlna_state_check_ignores_empty_state_and_callback_runs_on_adapter
     dlna_state.end_change_session = MagicMock(return_value=None)
     dlna_state.dlna.get_position_info = AsyncMock(
         return_value=PositionInfo(
-            track_uri="http://example.com/track.flac",
-            elapsed=timedelta(seconds=5),
-            track_duration=timedelta(minutes=3),
+            track_uri=TrackUri("http://example.com/track.flac"),
+            elapsed_ms=5000,
+            track_duration_ms=180000,
         )
     )
-    dlna_state.dlna.get_transport_info = AsyncMock(return_value=TransportInfo(state=None))
+    dlna_state.dlna.get_transport_info = AsyncMock(return_value=None)
     dlna_state.dlna.get_volume = AsyncMock(return_value=50)
     dlna_state.dlna.get_mute = AsyncMock(return_value=False)
 
@@ -330,7 +330,7 @@ async def test_dlna_state_check_ignores_empty_state_and_callback_runs_on_adapter
     changed = StateChange(
         current_uri=FieldChange(None, "http://example.com/track.flac"), state=FieldChange(None, "PLAYING")
     )
-    polled = ("http://example.com/track.flac", "PLAYING")
+    polled = PolledTransport(uri=TrackUri("http://example.com/track.flac"), state=TransportState.PLAYING)
     adapter.state_changed_callback(changed, polled_transport=polled)
 
     mock_loop.call_soon_threadsafe.assert_called_once_with(adapter._on_state_change, changed, polled)

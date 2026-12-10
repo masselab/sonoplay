@@ -30,6 +30,7 @@ PinId = NewType("PinId", str)
 HostIp = NewType("HostIp", str)
 Hostname = NewType("Hostname", str)
 LocationUrl = NewType("LocationUrl", str)
+TrackUri = NewType("TrackUri", str)
 
 
 def parse_device_id(raw: str) -> DeviceId | None:
@@ -83,3 +84,8 @@ def parse_location_url(raw: str) -> LocationUrl | None:
     stripped = raw.strip()
     parts = urlsplit(stripped)
     return LocationUrl(stripped) if parts.scheme in ("http", "https") and parts.hostname else None
+
+
+def parse_track_uri(raw: str | None) -> TrackUri | None:
+    stripped = (raw or "").strip()
+    return TrackUri(stripped) if stripped else None

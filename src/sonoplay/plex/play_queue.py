@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from sonoplay.plex.plex_lib import PlexLib
 
 from sonoplay.core.http import http_session
-from sonoplay.core.ids import PlexKey
+from sonoplay.core.ids import PlexKey, TrackUri
 from sonoplay.dlna.didl import TRANSCODED_STREAM_MIME_TYPE, build_didl_lite_metadata, mime_type_for_container
 from sonoplay.plex.companion import RepeatMode
 from sonoplay.plex.models import PlexPlayQueuePage, PlexPlayQueueResponse, PlexTrack
@@ -195,12 +195,12 @@ class PlayQueue:
     def _build_stream_url(self, resource: str) -> str:
         return self.plex_lib.build_url(resource, token=True)
 
-    def url_for_track(self, track: PlexTrack, force_transcode: bool = False) -> str:
+    def url_for_track(self, track: PlexTrack, force_transcode: bool = False) -> TrackUri:
         part = track.first_part
         if force_transcode or part is None:
             logger.info("Using Plex transcode for track: %s", track.title or "Unknown")
-            return self.build_transcode_url(track)
-        return self._build_stream_url(part.key)
+            return TrackUri(self.build_transcode_url(track))
+        return TrackUri(self._build_stream_url(part.key))
 
     def _album_art_uri_for_track(self, track: PlexTrack) -> str | None:
         artwork_path = track.artwork_path

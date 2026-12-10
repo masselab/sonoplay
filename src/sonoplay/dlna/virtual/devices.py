@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass
@@ -164,7 +166,7 @@ class VirtualDlnaDevice:
         await asyncio.sleep(PLAY_DELAY_WITHOUT_CAN_PLAY_POLLING_SECONDS)
         return True
 
-    def _resolve_members(self) -> tuple[list["DlnaDevice"], tuple[DeviceId, ...]]:
+    def _resolve_members(self) -> tuple[list[DlnaDevice], tuple[DeviceId, ...]]:
         resolved: list[DlnaDevice] = []
         member_order = {uuid: idx for idx, uuid in enumerate(self.member_uuids)}
 
@@ -175,16 +177,16 @@ class VirtualDlnaDevice:
         resolved_uuids = {d.uuid for d in resolved}
         return resolved, tuple(uuid for uuid in self.member_uuids if uuid not in resolved_uuids)
 
-    async def _active_members(self) -> list["DlnaDevice"]:
+    async def _active_members(self) -> list[DlnaDevice]:
         resolved, _ = self._resolve_members()
         return self._filter_active_devices(resolved)
 
-    async def _take_control_of(self, devices: Iterable["DlnaDevice"]) -> list["PlexDlnaAdapter"]:
+    async def _take_control_of(self, devices: Iterable[DlnaDevice]) -> list[PlexDlnaAdapter]:
         member_adapters = [await adapter_by_device(device) for device in devices]
         self._ensure_control(member_adapters)
         return member_adapters
 
-    def _ensure_control(self, member_adapters: Iterable["PlexDlnaAdapter"]):
+    def _ensure_control(self, member_adapters: Iterable[PlexDlnaAdapter]):
         active_ids: set[DeviceId] = set()
         for adapter in member_adapters:
             if self._is_member_suspended(adapter.dlna.uuid):
@@ -210,7 +212,7 @@ class VirtualDlnaDevice:
     def _is_member_suspended(self, member_uuid: DeviceId) -> bool:
         return member_uuid in self._suspended_member_uuids
 
-    def suspend_member(self, adapter: "PlexDlnaAdapter", *, reason: str = "") -> None:
+    def suspend_member(self, adapter: PlexDlnaAdapter, *, reason: str = "") -> None:
         member_uuid = adapter.dlna.uuid
         if member_uuid in self._suspended_member_uuids:
             return
@@ -221,13 +223,13 @@ class VirtualDlnaDevice:
             adapter.detach_virtual_controller(self)
         self._attached_adapters.pop(member_uuid, None)
 
-    def _filter_active_devices(self, devices: Iterable["DlnaDevice"]) -> list["DlnaDevice"]:
+    def _filter_active_devices(self, devices: Iterable[DlnaDevice]) -> list[DlnaDevice]:
         return [device for device in devices if not self._is_member_suspended(device.uuid)]
 
     async def _fan_out(
         self,
         method_name: str,
-        call: Callable[["DlnaDevice"], Awaitable[None]],
+        call: Callable[[DlnaDevice], Awaitable[None]],
     ) -> None:
         resolved, _ = self._resolve_members()
         if not resolved:
@@ -245,7 +247,7 @@ class VirtualDlnaDevice:
         )
         _raise_last_member_failure(results)
 
-    def _members_for(self, method_name: str, resolved: list["DlnaDevice"]) -> list["DlnaDevice"]:
+    def _members_for(self, method_name: str, resolved: list[DlnaDevice]) -> list[DlnaDevice]:
         if method_name not in ("SetAVTransportURI", "Play"):
             return self._filter_active_devices(resolved)
         if self._suspended_member_uuids:
@@ -259,7 +261,7 @@ class VirtualDlnaDevice:
         return resolved
 
     async def _call_member_with_logging(
-        self, method_name: str, call: Callable[["DlnaDevice"], Awaitable[None]], device: "DlnaDevice"
+        self, method_name: str, call: Callable[[DlnaDevice], Awaitable[None]], device: DlnaDevice
     ) -> None:
         logger.debug("virtual group %s: %s start for member %s", self.name, method_name, device.name)
         try:
@@ -278,14 +280,14 @@ class VirtualDlnaDevice:
 
     async def _aggregate_first[T](
         self,
-        call: Callable[["DlnaDevice"], Awaitable[T | None]],
+        call: Callable[[DlnaDevice], Awaitable[T | None]],
     ) -> T | None:
         resolved, _ = self._resolve_members()
         async for _, reply in _member_replies(resolved, call):
             return reply
         return None
 
-    async def handle_member_stop_request(self, adapter: "PlexDlnaAdapter") -> None:
+    async def handle_member_stop_request(self, adapter: PlexDlnaAdapter) -> None:
         logger.debug("virtual group %s: ignoring stop request routed from member %s", self.name, adapter.dlna.name)
 
     async def set_av_transport_uri(self, uri: TrackUri, metadata: str) -> None:
@@ -305,11 +307,11 @@ class VirtualDlnaDevice:
             raise
 
     @staticmethod
-    def _is_playing_solo(adapter: "PlexDlnaAdapter") -> bool:
+    def _is_playing_solo(adapter: PlexDlnaAdapter) -> bool:
         return adapter.state.state == TransportState.PLAYING or adapter.stats_snapshot().status == DeviceStatus.PLAYING
 
     async def _stop_solo_playback_so_group_start_owns_transport_state(
-        self, resolved: list["DlnaDevice"], member_adapters: list["PlexDlnaAdapter"]
+        self, resolved: list[DlnaDevice], member_adapters: list[PlexDlnaAdapter]
     ) -> None:
         handoff_adapters = [
             (device, adapter)
@@ -363,13 +365,13 @@ class VirtualDlnaDevice:
             if isinstance(result, Exception):
                 raise result
 
-    def _device_volume_for_group_volume(self, device: "DlnaDevice", volume_value: int) -> int:
+    def _device_volume_for_group_volume(self, device: DlnaDevice, volume_value: int) -> int:
         caps = self.definition.stored_volume_ranges.get(device.uuid)
         if caps is not None:
             return map_volume_to_device(volume_value, caps.volume_min, caps.volume_max)
         return convert_volume(volume_value, 100, 0, device.volume_max, device.volume_min, device.volume_step)
 
-    def _group_volume_for_device_volume(self, device: "DlnaDevice", device_volume: int) -> int:
+    def _group_volume_for_device_volume(self, device: DlnaDevice, device_volume: int) -> int:
         caps = self.definition.stored_volume_ranges.get(device.uuid)
         if caps is not None:
             return map_device_to_group_volume(device_volume, caps.volume_min, caps.volume_max)
@@ -508,7 +510,7 @@ class VirtualDlnaDevice:
             for member_uuid in self.member_uuids
         ]
 
-    async def _resolved_member_detail(self, device: "DlnaDevice", expected_uri: TrackUri | None) -> MemberDetail:
+    async def _resolved_member_detail(self, device: DlnaDevice, expected_uri: TrackUri | None) -> MemberDetail:
         adapter = await adapter_by_device(device)
         stats = adapter.stats_snapshot()
         status = self._member_status(adapter, stats.status, expected_uri)
@@ -606,7 +608,7 @@ class VirtualDlnaDevice:
         )
 
     @staticmethod
-    async def _plex_client_fallback_from_members(resolved: list["DlnaDevice"]) -> PlexClientInfo | None:
+    async def _plex_client_fallback_from_members(resolved: list[DlnaDevice]) -> PlexClientInfo | None:
         for device in resolved:
             plex_client = _plex_client_info(await adapter_by_device(device))
             if plex_client is not None:
@@ -634,8 +636,8 @@ class VirtualDlnaDevice:
 
 
 async def _member_replies[T](
-    devices: Iterable["DlnaDevice"], call: Callable[["DlnaDevice"], Awaitable[T | None]]
-) -> AsyncIterator[tuple["DlnaDevice", T]]:
+    devices: Iterable[DlnaDevice], call: Callable[[DlnaDevice], Awaitable[T | None]]
+) -> AsyncIterator[tuple[DlnaDevice, T]]:
     for device in devices:
         try:
             reply = await call(device)

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 from collections.abc import Callable
 from functools import partial
@@ -22,7 +24,7 @@ class Closable(Protocol):
 
 
 class GdmClientProtocol(asyncio.DatagramProtocol):
-    def __init__(self, gdm: "PlexGDM") -> None:
+    def __init__(self, gdm: PlexGDM) -> None:
         self._gdm = gdm
         self.transport: DatagramTransportLike | None = None
         self._gdm.protocol = self
@@ -71,7 +73,7 @@ def _close_quietly(closable: Closable, what: str) -> None:
         logger.debug("Expected cleanup error closing %s: %s", what, e)
 
 
-def get_protocol(gdm: "PlexGDM") -> Callable[[], GdmClientProtocol]:
+def get_protocol(gdm: PlexGDM) -> Callable[[], GdmClientProtocol]:
     return partial(GdmClientProtocol, gdm)
 
 

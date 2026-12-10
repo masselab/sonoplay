@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -7,6 +9,7 @@ import logging
 import re
 import time
 from types import MappingProxyType
+from typing import Self
 
 import aiohttp
 from aiohttp import ClientConnectionError, ClientConnectorError
@@ -107,7 +110,7 @@ class ServerErrorException(Exception):
     def __init__(self, status: int, body: str):
         self.status = status
         self.body = body
-        super().__init__(f"HTTP {status}: {(body or '')[:100]}")
+        super().__init__(f"HTTP {status}: {body[:100]}")
 
 
 _ILLEGAL_XML_1_0_CHARS_PER_SPEC_SECTION_2_2_AND_SOCO_RE = re.compile(
@@ -173,11 +176,11 @@ def sanitize_soap_response(xml: str) -> str:
     return _escape_bare_ampersands_left_by_yamaha_once_oppo_prefix_is_fixed(xml)
 
 
-devices: list["DlnaDevice"] = []
+devices: list[DlnaDevice] = []
 devices_lock = asyncio.Lock()
 
 
-async def add_device(device: "DlnaDevice") -> bool:
+async def add_device(device: DlnaDevice) -> bool:
     async with devices_lock:
         if any(existing.uuid == device.uuid for existing in devices):
             return False
@@ -202,7 +205,7 @@ def describe_control_failure(error: Exception) -> str:
 
 
 class DlnaDeviceService:
-    def __init__(self, endpoint: ServiceEndpoint, spec: ServiceSpec, device: "DlnaDevice") -> None:
+    def __init__(self, endpoint: ServiceEndpoint, spec: ServiceSpec, device: DlnaDevice) -> None:
         self.service_type = endpoint.service_type
         self.control_url = endpoint.control_url
         self.event_url = endpoint.event_url
@@ -471,7 +474,7 @@ class DlnaDevice:
         self.repeat_error_count = 0
 
     @classmethod
-    async def load(cls, location_url: LocationUrl) -> "DlnaDevice":
+    async def load(cls, location_url: LocationUrl) -> Self:
         async with http_session().get(location_url) as response:
             if not response.ok:
                 raise NotARendererError(MISSING_IDENTITY_MESSAGE)
@@ -637,6 +640,6 @@ class DlnaDevice:
         return self.uuid == other.uuid
 
 
-async def get_physical_device_by_uuid(uuid: DeviceId) -> "DlnaDevice | None":
+async def get_physical_device_by_uuid(uuid: DeviceId) -> DlnaDevice | None:
     async with devices_lock:
         return next((device for device in devices if device.uuid == uuid), None)

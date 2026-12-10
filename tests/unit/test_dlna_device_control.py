@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import timedelta
+from typing import Self
 from unittest.mock import patch
 
 from aiohttp import ClientConnectionError, ClientTimeout
@@ -59,7 +60,7 @@ class _Reply:
     def raise_for_status(self) -> None:
         return None
 
-    async def __aenter__(self) -> "_Reply":
+    async def __aenter__(self) -> Self:
         return self
 
     async def __aexit__(self, *exc_info: object) -> None:

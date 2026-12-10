@@ -6,7 +6,7 @@ from html import escape as xml_escape
 import logging
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import Response
 
 from sonoplay.core.ids import PLEX_KEY_PATTERN, ClientId, DeviceId, PlexKey
@@ -15,7 +15,6 @@ from sonoplay.dlna.dlna_device import DlnaDevice
 from sonoplay.plex.adapters import PlexDlnaAdapter, adapter_by_device
 from sonoplay.plex.companion import MediaType, RepeatMode
 from sonoplay.plex.headers import timeline_poll_headers
-from sonoplay.plex.play_queue import PlayQueueKey, parse_play_queue_key
 from sonoplay.plex.server import PlexProtocol, TcpPort
 from sonoplay.plex.subscribe import (
     TIMELINE_STOPPED,
@@ -36,6 +35,7 @@ from sonoplay.web.validation import (
     MediaTypeQuery,
     MusicTarget,
     OptionalClientId,
+    PlayQueueKeyQuery,
     PlexServerQuery,
     PollingClientId,
     RequiredClientId,
@@ -54,13 +54,6 @@ SLOW_POLL = timedelta(milliseconds=500)
 PlexKeyQuery = Annotated[PlexKey, Query(pattern=PLEX_KEY_PATTERN)]
 OffsetMs = Annotated[int, Query(ge=0)]
 Volume = Annotated[int, Query(ge=0, le=100)]
-
-
-def play_queue_key(raw: Annotated[str, Query(alias="containerKey")]) -> PlayQueueKey:
-    key = parse_play_queue_key(raw)
-    if key is None:
-        raise HTTPException(422, "containerKey is not a /playQueues/<id> key")
-    return key
 
 
 def _register_command(target: DeviceId, client: ClientId | None, command_id: int) -> None:
@@ -85,7 +78,7 @@ async def _music_command(
 @router.get("/player/playback/playMedia")
 async def play_media(
     command_id: CommandId,
-    container_key: Annotated[PlayQueueKey, Depends(play_queue_key)],
+    container_key: PlayQueueKeyQuery,
     key: PlexKeyQuery,
     target: HostLearningTargetId,
     device: HostLearningTarget,

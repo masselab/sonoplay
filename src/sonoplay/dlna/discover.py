@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 from collections.abc import Awaitable, Callable
 from functools import partial
@@ -44,7 +46,7 @@ def build_msearch(st: str) -> str:
 
 
 class SsdpDiscoveryProtocol(asyncio.DatagramProtocol):
-    def __init__(self, discover: "DlnaDiscover") -> None:
+    def __init__(self, discover: DlnaDiscover) -> None:
         self._discover = discover
         self.transport: DatagramTransportLike | None = None
         self.is_connected: bool = False
@@ -114,7 +116,7 @@ def _join_on_interface(sock: socket.socket, local_ip: HostIp | None) -> None:
         _join_ssdp_multicast_group(sock, ANY_INTERFACE)
 
 
-def get_protocol(discover: "DlnaDiscover") -> Callable[[], SsdpDiscoveryProtocol]:
+def get_protocol(discover: DlnaDiscover) -> Callable[[], SsdpDiscoveryProtocol]:
     return partial(SsdpDiscoveryProtocol, discover)
 
 

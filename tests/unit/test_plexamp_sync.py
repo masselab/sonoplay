@@ -5,15 +5,15 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
-from plex_factories import make_plex_lib, make_plex_server
+from plex_factories import make_play_queue, make_play_queue_page, make_plex_lib, make_plex_server
 import pytest
 
 from sonoplay.core.ids import ClientId, DeviceId, TrackUri
 from sonoplay.dlna.renderer_replies import PositionInfo
 from sonoplay.dlna.transport_state import TransportState
 from sonoplay.plex.adapters import PlexDlnaAdapter, TransportStateOverride, adapters
-from sonoplay.plex.companion import RepeatMode
 from sonoplay.plex.dlna_state import DlnaState
+from sonoplay.plex.models import PlexTrack
 from sonoplay.plex.server import PlexProtocol
 from sonoplay.plex.state_change import FieldChange, PolledTransport, StateChange, StateField
 from sonoplay.plex.subscribe import TIMELINE_STOPPED, SubscribeManager
@@ -62,28 +62,11 @@ def make_adapter(make_fake_dlna: FakeDlnaFactory) -> AdapterFactory:
         adapter.shuffle = False
         adapter.plex_lib = make_plex_lib(make_plex_server(address="127.0.0.1"))
         if has_queue:
-            queue = MagicMock()
-            queue.repeat = RepeatMode.OFF
-            queue.allow_shuffle = AsyncMock(return_value=False)
-            queue.get_track_info = AsyncMock(
-                return_value={
-                    "duration": 180000,
-                    "key": "/library/metadata/1",
-                    "ratingKey": "1",
-                    "containerKey": "/playQueues/1",
-                    "playQueueID": 1,
-                    "playQueueVersion": 1,
-                    "playQueueItemID": 10,
-                    "title": "Track",
-                    "artist": "Artist",
-                    "album": "Album",
-                    "thumb": "",
-                    "art": "",
-                    "grandparentThumb": "",
-                    "parentThumb": "",
-                }
+            track = PlexTrack.model_validate(
+                {"key": "/library/metadata/1", "ratingKey": "1", "playQueueItemID": 10, "title": "Track"}
             )
-            adapter.queue = queue
+            page = make_play_queue_page((track,), selected_item_id=10)
+            adapter.queue = make_play_queue(adapter.plex_lib, page)
         else:
             adapter.queue = None
 
@@ -239,7 +222,7 @@ async def test_get_state_and_msg_for_device_preserve_playing_during_transition(m
     )
 
     state = await adapter.get_state()
-    assert state["state"] == "playing"
+    assert state is not None and state.state == "playing"
 
     mgr = SubscribeManager()
     with patch("sonoplay.plex.subscribe.adapter_by_device", AsyncMock(return_value=adapter)):
@@ -251,7 +234,7 @@ async def test_get_state_and_msg_for_device_preserve_playing_during_transition(m
     adapter._transport_state_override = None
     adapter._auto_next_in_flight = True
     state_auto = await adapter.get_state()
-    assert state_auto["state"] == "playing"
+    assert state_auto is not None and state_auto.state == "playing"
     with patch("sonoplay.plex.subscribe.adapter_by_device", AsyncMock(return_value=adapter)):
         msg_auto = await mgr.msg_for_device(adapter.dlna)
     assert msg_auto is not None

@@ -19,7 +19,6 @@ def test_mime_type_for_dsd_containers():
 
 def test_mime_type_for_unknown_or_missing_container_defaults_to_mpeg():
     assert mime_type_for_container("some-weird-format") == "audio/mpeg"
-    assert mime_type_for_container(None) == "audio/mpeg"
     assert mime_type_for_container("") == "audio/mpeg"
 
 
@@ -32,6 +31,7 @@ def test_didl_lite_is_populated_with_protocol_info_so_strict_renderers_accept_it
         artist="Some Artist",
         album="Some Album",
         duration_ms=(4 * 60 + 5) * 1000,
+        album_art_uri=None,
     )
     assert metadata
     assert "<DIDL-Lite" in metadata
@@ -49,6 +49,9 @@ def test_didl_lite_escapes_special_characters_and_stays_well_formed_xml():
         url="http://example.com/a.mp3?x=1&y=2",
         mime_type="audio/mpeg",
         artist="AT&T Band",
+        album=None,
+        album_art_uri=None,
+        duration_ms=0,
     )
     assert "<Live>" not in metadata
     assert "Rock &amp; Roll" in metadata
@@ -66,6 +69,10 @@ def test_didl_lite_omits_optional_tags_when_absent():
         title="Title Only",
         url="http://example.com/a.mp3",
         mime_type="audio/mpeg",
+        artist=None,
+        album=None,
+        album_art_uri=None,
+        duration_ms=0,
     )
     assert "<upnp:artist>" not in metadata
     assert "<upnp:album>" not in metadata
@@ -81,6 +88,9 @@ def test_didl_lite_includes_and_escapes_album_art_uri():
         title="Track Title",
         url="http://192.168.1.50:32400/library/parts/1/file.mp3?X-Plex-Token=abc",
         album_art_uri=art_url,
+        artist=None,
+        album=None,
+        duration_ms=0,
     )
     assert "<upnp:albumArtURI>" in metadata
     assert "dlna:profileID" not in metadata
@@ -100,6 +110,9 @@ def test_didl_lite_omits_album_art_uri_when_none_or_empty():
             title="Track Title",
             url="http://example.com/a.mp3",
             album_art_uri=empty_val,
+            artist=None,
+            album=None,
+            duration_ms=0,
         )
         assert "<upnp:albumArtURI>" not in metadata
 
@@ -113,6 +126,9 @@ def test_soap_payload_escapes_current_uri_metadata_so_didl_with_album_art_round_
         url=stream_url,
         mime_type="audio/flac",
         album_art_uri=art_url,
+        artist=None,
+        album=None,
+        duration_ms=0,
     )
 
     service = DlnaDeviceService(
@@ -145,13 +161,3 @@ def test_soap_payload_escapes_current_uri_metadata_so_didl_with_album_art_round_
     art_el = didl_root.find(".//upnp:albumArtURI", ns)
     assert art_el is not None
     assert art_el.text == art_url
-
-
-def test_didl_lite_falls_back_to_item_id_zero_when_missing():
-    metadata = build_didl_lite_metadata(
-        item_id=None,
-        title="Title",
-        url="http://example.com/a.mp3",
-        mime_type="audio/mpeg",
-    )
-    assert 'id="0"' in metadata

@@ -6,6 +6,7 @@ import pytest
 from starlette.requests import Request
 
 from sonoplay.plex.companion import MediaType, RepeatMode, parse_media_type
+from sonoplay.plex.play_queue import PlayQueueKey
 from sonoplay.plex.server import PlexProtocol, PlexServer
 from sonoplay.web.routes.player import router
 from sonoplay.web.validation import complete_plex_server
@@ -100,7 +101,7 @@ def test_play_media_hands_the_parsed_server_to_the_adapter(client, adapter: Magi
 
     assert response.status_code == 200
     container_key, server = adapter.play_media.await_args.args
-    assert container_key == "/playQueues/7"
+    assert container_key == PlayQueueKey(7)
     assert server == PlexServer(
         protocol=PlexProtocol.HTTP, address="192.168.1.5", port=32400, token="tok", machine_identifier="pms-1"
     )
@@ -122,6 +123,19 @@ def test_play_media_without_a_complete_server_is_422(client, adapter: MagicMock,
 
     response = test_client.get(
         f"/player/playback/playMedia?commandID=1&containerKey=/playQueues/7&key=/library/metadata/1&{server_query}",
+        headers=HEADERS,
+    )
+
+    assert response.status_code == 422
+    adapter.play_media.assert_not_awaited()
+
+
+def test_play_media_with_a_container_key_that_is_not_a_play_queue_is_422(client, adapter: MagicMock) -> None:
+    test_client, _, _ = client
+
+    response = test_client.get(
+        f"/player/playback/playMedia?commandID=1&containerKey=/library/metadata/7&key=/library/metadata/1"
+        f"&{SERVER_QUERY}",
         headers=HEADERS,
     )
 

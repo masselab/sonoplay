@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Self
 
-from sonoplay.plex.play_queue import PlayQueue
+from sonoplay.plex.headers import PlexRequestHeaders
 from sonoplay.plex.server import PlexServer
 from sonoplay.settings import settings
 
@@ -60,25 +60,9 @@ class PlexLib:
         return url
 
     def request_headers(self, *, accept_json: bool = False) -> dict[str, str]:
-        device = self.device
-        descriptor = settings.client_model or device.model or device.name or settings.product
-        candidates: dict[str, str | None] = {
-            "Accept": "application/json" if accept_json else None,
-            "X-Plex-Client-Identifier": self.client_identifier,
-            "X-Plex-Product": settings.product,
-            "X-Plex-Version": settings.version,
-            "X-Plex-Platform": settings.platform,
-            "X-Plex-Platform-Version": settings.platform_version,
-            "X-Plex-Device-Name": device.name or settings.client_device_name or settings.product,
-            "X-Plex-Device": settings.client_device or descriptor,
-            "X-Plex-Model": descriptor,
-            "X-Plex-Client-Profile-Name": settings.client_profile,
-            "X-Plex-Provides": "player,pubsub-player",
-        }
-        return {name: value for name, value in candidates.items() if value}
-
-    def get_queue(self, container_key: str) -> PlayQueue:
-        return PlayQueue(container_key, self)
+        headers = PlexRequestHeaders.identifying(self.device, self.client_identifier)
+        accept = "application/json" if accept_json else None
+        return headers.model_copy(update={"accept": accept}).as_headers()
 
     def get_timeline(self) -> str:
         return self.build_url("/:/timeline", token=False)

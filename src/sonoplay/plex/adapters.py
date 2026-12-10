@@ -30,8 +30,10 @@ import math
 import random
 from threading import current_thread
 import time
-from typing import TYPE_CHECKING, Optional, TypedDict
+from typing import TYPE_CHECKING, Literal, Optional, TypedDict
 import weakref
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from sonoplay.core.host_ip import host_ip_source
 from sonoplay.core.http import http_session
@@ -45,11 +47,11 @@ from sonoplay.dlna.volume import convert_volume
 from sonoplay.plex.companion import RepeatMode
 from sonoplay.plex.dlna_state import DlnaState
 from sonoplay.plex.headers import pms_header
-from sonoplay.plex.models import PlexTrack
-from sonoplay.plex.play_queue import PlayQueue
+from sonoplay.plex.models import PlexPlayQueuePage, PlexTrack
+from sonoplay.plex.play_queue import PlayQueue, PlayQueueKey
 from sonoplay.plex.play_state import PlexPlayState
 from sonoplay.plex.plex_lib import PlexLib
-from sonoplay.plex.server import PlexServer
+from sonoplay.plex.server import PlexProtocol, PlexServer
 from sonoplay.plex.state_change import (
     PolledTransport,
     StateChange,
@@ -90,37 +92,118 @@ class StatsSnapshotDict(TypedDict):
     ip: str
 
 
-class AdapterStateDict(TypedDict, total=False):
-    state: PlexPlayState | None
+class PmsTimelineParams(BaseModel):
+    model_config = ConfigDict(frozen=True, serialize_by_alias=True)
+
+    token: str = Field(serialization_alias="X-Plex-Token")
+    state: PlexPlayState
     time: int
-    volume: int | None
-    mute: str
     shuffle: int
     repeat: int
     duration: int
     key: str
-    ratingKey: str
-    containerKey: str
-    playQueueID: int | str
-    playQueueVersion: int
-    playQueueItemID: int | str
+    rating_key: str = Field(serialization_alias="ratingKey")
+    container_key: str = Field(serialization_alias="containerKey")
+    play_queue_item_id: int = Field(serialization_alias="playQueueItemID")
+
+    def as_query(self) -> dict[str, str | int]:
+        return self.model_dump(mode="json", by_alias=True)
+
+
+class TimelineAttributes(BaseModel):
+    model_config = ConfigDict(frozen=True, serialize_by_alias=True)
+
+    state: PlexPlayState
+    time: int
+    volume: int | None
+    mute: Literal["0", "1"]
+    shuffle: int
+    repeat: int
+    duration: int
+    key: str
+    rating_key: str = Field(serialization_alias="ratingKey")
+    container_key: str = Field(serialization_alias="containerKey")
+    play_queue_id: int = Field(serialization_alias="playQueueID")
+    play_queue_version: int = Field(serialization_alias="playQueueVersion")
+    play_queue_item_id: int = Field(serialization_alias="playQueueItemID")
     title: str | None
     artist: str | None
     album: str | None
     thumb: str | None
     art: str | None
-    grandparentThumb: str | None
-    parentThumb: str | None
-    protocol: str
+    grandparent_thumb: str | None = Field(serialization_alias="grandparentThumb")
+    parent_thumb: str | None = Field(serialization_alias="parentThumb")
+    protocol: PlexProtocol
     address: str
     port: int
-    machineIdentifier: str
-    itemType: str
+    machine_identifier: str = Field(serialization_alias="machineIdentifier")
+    item_type: Literal["music"] = Field("music", serialization_alias="itemType")
+
+    def as_xml_attributes(self) -> dict[str, str | int]:
+        return self.model_dump(mode="json", by_alias=True, exclude_none=True)
 
 
-PMS_TIMELINE_KEYS = frozenset(
-    {"state", "ratingKey", "key", "time", "duration", "playQueueItemID", "shuffle", "repeat", "containerKey"}
-)
+@dataclass(frozen=True)
+class TimelineState:
+    state: PlexPlayState
+    time: int
+    volume: int | None
+    muted: bool
+    shuffle: bool
+    repeat: RepeatMode
+    track: PlexTrack
+    page: PlexPlayQueuePage
+    server: PlexServer
+
+    @property
+    def container_key(self) -> str:
+        return f"/playQueues/{self.page.play_queue_id}"
+
+    def attributes(self) -> TimelineAttributes:
+        track = self.track
+        return TimelineAttributes(
+            state=self.state,
+            time=self.time,
+            volume=self.volume,
+            mute="1" if self.muted else "0",
+            shuffle=int(self.shuffle),
+            repeat=int(self.repeat),
+            duration=track.duration or 0,
+            key=track.key,
+            rating_key=track.rating_key,
+            container_key=self.container_key,
+            play_queue_id=self.page.play_queue_id,
+            play_queue_version=self.page.play_queue_version,
+            play_queue_item_id=track.play_queue_item_id,
+            title=track.title,
+            artist=track.artist,
+            album=track.album,
+            thumb=track.thumb,
+            art=track.art,
+            grandparent_thumb=track.artist_thumb,
+            parent_thumb=track.album_thumb,
+            protocol=self.server.protocol,
+            address=self.server.address,
+            port=self.server.port,
+            machine_identifier=self.server.machine_identifier,
+        )
+
+    def pms_params(self) -> PmsTimelineParams:
+        track = self.track
+        return PmsTimelineParams(
+            token=self.server.token,
+            state=self.state,
+            time=self.time,
+            shuffle=int(self.shuffle),
+            repeat=int(self.repeat),
+            duration=track.duration or 0,
+            key=track.key,
+            rating_key=track.rating_key,
+            container_key=self.container_key,
+            play_queue_item_id=track.play_queue_item_id,
+        )
+
+
 PLEX_STATE_BY_TRANSPORT_STATE: dict[TransportState, PlexPlayState] = {
     TransportState.PLAYING: PlexPlayState.PLAYING,
     TransportState.TRANSITIONING: PlexPlayState.PLAYING,
@@ -459,7 +542,7 @@ class PlexDlnaAdapter:
         if queue.repeat is RepeatMode.ONE:
             await self.play_selected_queue_item()
             return
-        on_last_track = await queue.selected_offset() >= await queue.total_count() - 1
+        on_last_track = queue.selected_offset >= queue.total_count - 1
         if queue.repeat is RepeatMode.ALL and on_last_track and not self.shuffle:
             await queue.set_selected_offset(0)
             await self.play_selected_queue_item()
@@ -752,7 +835,9 @@ class PlexDlnaAdapter:
             "ip": self.dlna.ip,
         }
 
-    async def play_media(self, container_key: str, server: PlexServer, offset: int = 0, paused: bool = False) -> None:
+    async def play_media(
+        self, container_key: PlayQueueKey, server: PlexServer, offset: int = 0, paused: bool = False
+    ) -> None:
         self.state.touch_access_time()
         self.plex_lib.connect(server)
 
@@ -769,8 +854,11 @@ class PlexDlnaAdapter:
                 logger.warning("%s failed to stop virtual controller %s: %s", self.dlna.name, controller.name, exc)
 
         self.state.update(StateUpdate(uri=UriUpdate.CLEAR))
-        self.queue = self.plex_lib.get_queue(container_key)
-        await self.queue.ensure_loaded()
+        try:
+            self.queue = await PlayQueue.load(container_key, self.plex_lib)
+        except Exception:
+            self.queue = None
+            raise
         await self.play_selected_queue_item(offset=offset, paused=paused)
 
     async def play_selected_queue_item(self, offset: int = 0, paused: bool = False) -> None:
@@ -801,14 +889,13 @@ class PlexDlnaAdapter:
             self.current_track_info = track
 
     def _log_transcode_reason(self, track: PlexTrack) -> None:
-        media = track.first_media
         logger.info(
             "%s high-bitrate track detected: '%s' by %s (%s kbps, %s Hz)",
             self.dlna.name,
-            track.title or "Unknown",
-            track.artist or "Unknown Artist",
-            media.bitrate if media and media.bitrate else "unknown",
-            media.audio_sample_rate if media and media.audio_sample_rate else "unknown",
+            track.display_title,
+            track.display_artist,
+            track.source.bitrate_kbps or "unknown",
+            track.source.sample_rate_hz or "unknown",
         )
         logger.info("%s using Plex transcode for Sonos compatibility", self.dlna.name)
 
@@ -980,7 +1067,7 @@ class PlexDlnaAdapter:
         self.state.check_all_next_loop = True
 
     async def prev(self) -> None:
-        on_first_track = self.queue is not None and await self.queue.selected_offset() == 0
+        on_first_track = self.queue is not None and self.queue.selected_offset == 0
         if self.state.elapsed > self.PREV_RESTARTS_TRACK_AFTER_MS or on_first_track:
             await self.seek(0)
             return
@@ -991,11 +1078,11 @@ class PlexDlnaAdapter:
         if queue is None:
             return
         direction = -1 if revert else 1
-        current_offset = await queue.selected_offset()
-        total_count = await queue.total_count()
+        current_offset = queue.selected_offset
+        total_count = queue.total_count
 
-        if self.shuffle and await queue.allow_shuffle():
-            shuffled_offset = await self._shuffled_offset(queue, total_count)
+        if self.shuffle and queue.allow_shuffle:
+            shuffled_offset = self._shuffled_offset(queue, total_count)
             if shuffled_offset is None:
                 await self.stop()
                 return
@@ -1003,14 +1090,12 @@ class PlexDlnaAdapter:
         else:
             current_offset += direction
 
-        start_offset = queue.start_offset
-        last_offset = queue.last_offset if queue.last_offset is not None else "unknown"
         logger.debug(
             "%s next diagnostics current=%s last=%s start=%s total=%s direction=%s",
             self.dlna.name,
             current_offset,
-            last_offset,
-            start_offset,
+            queue.last_offset,
+            queue.start_offset,
             total_count,
             direction,
         )
@@ -1027,14 +1112,12 @@ class PlexDlnaAdapter:
         await self.play_selected_queue_item()
 
     @staticmethod
-    async def _shuffled_offset(queue: PlayQueue, total_count: float) -> int | None:
+    def _shuffled_offset(queue: PlayQueue, total_count: float) -> int | None:
         if not math.isinf(total_count):
             return random.randrange(int(total_count))
-        await queue.ensure_loaded()
-        available_count = await queue.available_count()
-        if available_count <= 0:
+        if queue.available_count <= 0:
             return None
-        return (queue.start_offset or 0) + random.randrange(available_count)
+        return queue.start_offset + random.randrange(queue.available_count)
 
     async def skip_to_track(self, key: PlexKey) -> None:
         if self.queue is None:
@@ -1108,10 +1191,8 @@ class PlexDlnaAdapter:
         hosts = host_ip_source.plex_tv_connection_hosts()
         if not hosts:
             return
-        if not self.plex_bind_token:
-            self.plex_bind_token = settings.get_token_for_uuid(self.dlna.uuid)
-            if not self.plex_bind_token:
-                return
+        if self.plex_bind_token is None:
+            return
         conn = [("Connection[][uri]", f"http://{host}:{settings.http_port}") for host in hosts]
         async with http_session().put(
             f"https://plex.tv/devices/{self.dlna.uuid}?X-Plex-Token={self.plex_bind_token}",
@@ -1143,52 +1224,30 @@ class PlexDlnaAdapter:
         transport_state = self.state.state
         return None if transport_state is None else PLEX_STATE_BY_TRANSPORT_STATE.get(transport_state)
 
-    async def get_pms_state(self) -> dict[str, str | int]:
-        pms_state: dict[str, str | int] = {"X-Plex-Token": self.plex_lib.connected_server().token}
-        for key, value in (await self.get_state()).items():
-            if key in PMS_TIMELINE_KEYS and isinstance(value, (str, int)):
-                pms_state[key] = value
-        return pms_state
+    def _timeline_play_state_and_time(self) -> tuple[PlexPlayState | None, int]:
+        if self._transport_state_override:
+            return PlexPlayState.PAUSED if self._active_operation_target_paused else PlexPlayState.PLAYING, 0
+        if self._auto_next_in_flight and self.plex_state in (PlexPlayState.STOPPED, None):
+            return PlexPlayState.PLAYING, 0
+        return self.plex_state, self.state.elapsed
 
-    async def get_state(self) -> AdapterStateDict:
+    async def get_state(self) -> TimelineState | None:
         if self.queue is None:
-            return {}
+            return None
         idle = self.state.state in (TransportState.STOPPED, TransportState.NO_MEDIA_PRESENT, None)
         if idle and not self.is_changing_track:
-            return {}
-        server = self.plex_lib.connected_server()
-        shuffle = self.shuffle and await self.queue.allow_shuffle()
-        track_info = await self.queue.get_track_info()
-        state: AdapterStateDict = {
-            "state": self.plex_state,
-            "time": self.state.elapsed,
-            "volume": self._reported_volume(),
-            "mute": "1" if self.state.muted else "0",
-            "shuffle": int(shuffle),
-            "repeat": int(self.queue.repeat),
-            "duration": track_info["duration"],
-            "key": track_info["key"],
-            "ratingKey": track_info["ratingKey"],
-            "containerKey": track_info["containerKey"],
-            "playQueueID": track_info["playQueueID"],
-            "playQueueVersion": track_info["playQueueVersion"],
-            "playQueueItemID": track_info["playQueueItemID"],
-            "title": track_info["title"],
-            "artist": track_info["artist"],
-            "album": track_info["album"],
-            "thumb": track_info["thumb"],
-            "art": track_info["art"],
-            "grandparentThumb": track_info["grandparentThumb"],
-            "parentThumb": track_info["parentThumb"],
-            "protocol": server.protocol,
-            "address": server.address,
-            "port": server.port,
-            "machineIdentifier": server.machine_identifier,
-        }
-        if self._transport_state_override:
-            state["state"] = PlexPlayState.PAUSED if self._active_operation_target_paused else PlexPlayState.PLAYING
-            state["time"] = 0
-        elif self._auto_next_in_flight and state["state"] in (PlexPlayState.STOPPED, None):
-            state["state"] = PlexPlayState.PLAYING
-            state["time"] = 0
-        return state
+            return None
+        play_state, time_ms = self._timeline_play_state_and_time()
+        if play_state is None:
+            return None
+        return TimelineState(
+            state=play_state,
+            time=time_ms,
+            volume=self._reported_volume(),
+            muted=bool(self.state.muted),
+            shuffle=self.shuffle and self.queue.allow_shuffle,
+            repeat=self.queue.repeat,
+            track=await self.queue.selected_track(),
+            page=self.queue.page,
+            server=self.plex_lib.connected_server(),
+        )

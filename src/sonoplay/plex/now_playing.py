@@ -11,7 +11,7 @@ class NowPlayingTrack(BaseModel):
     title: str | None
     artist: str | None
     album: str | None
-    duration: int | None
+    duration: int
     key: str
     rating_key: str = Field(serialization_alias="ratingKey")
     artist_key: str | None = Field(serialization_alias="grandparentKey")

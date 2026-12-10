@@ -11,12 +11,12 @@ import pytest
 from sonoplay.core.ids import ClientId, DeviceId, TrackUri
 from sonoplay.dlna.renderer_replies import PositionInfo
 from sonoplay.dlna.transport_state import TransportState
-from sonoplay.plex.adapters import PlexDlnaAdapter, TransportStateOverride, adapters
+from sonoplay.plex.adapters import ActiveOperation, PlexDlnaAdapter, adapters
 from sonoplay.plex.dlna_state import DlnaState
 from sonoplay.plex.models import PlexTrack
 from sonoplay.plex.server import PlexProtocol
 from sonoplay.plex.state_change import FieldChange, PolledTransport, StateChange, StateField
-from sonoplay.plex.subscribe import TIMELINE_STOPPED, SubscribeManager
+from sonoplay.plex.subscribe import TIMELINE_STOPPED, SubscribeManager, SubscriberEndpoint
 from sonoplay.web.routes.player import timeline_poll
 
 type AdapterFactory = Callable[..., PlexDlnaAdapter]
@@ -36,28 +36,19 @@ def make_adapter(make_fake_dlna: FakeDlnaFactory) -> AdapterFactory:
         adapter = PlexDlnaAdapter.__new__(PlexDlnaAdapter)
         adapter.dlna = make_fake_dlna(uuid)
         adapter.loop = asyncio.get_running_loop()
-        adapter._active_operation_id = 0
-        adapter._active_target_uri = None
-        adapter._active_operation_event = None
-        adapter._active_operation_uri_confirmed = False
-        adapter._active_operation_state_ready = False
-        adapter._active_operation_state_confirmed = False
-        adapter._active_operation_target_paused = False
-        adapter._transport_state_override = None
+        adapter._operation = None
         adapter._auto_next_in_flight = False
-        adapter._seen_playing_since_operation = False
-        adapter._operation_start_time = 0.0
-        adapter._last_finished_operation_time = 0.0
-        adapter._last_finished_operation_uri = None
+        adapter._false_stop_protection_until = 0.0
+        adapter._last_finished_target_uri = None
         adapter._in_false_stop_recovery = False
-        adapter._controlled_by_virtual_device = False
+        adapter._virtual_controller = None
         adapter._suppress_auto_next = False
         adapter._transport_cancel_requested = False
         adapter._requested_volume = None
-        adapter._requested_volume_until = 0.0
-        adapter._volume_lock = None
+        adapter._volume_lock = asyncio.Lock()
         adapter.state_changed = AsyncMock()
         adapter.wait_state_change_events = []
+        adapter.current_track_info = None
         adapter.no_notice = False
         adapter.shuffle = False
         adapter.plex_lib = make_plex_lib(make_plex_server(address="127.0.0.1"))
@@ -72,12 +63,12 @@ def make_adapter(make_fake_dlna: FakeDlnaFactory) -> AdapterFactory:
 
         with patch.object(DlnaState, "start_looping"):
             dlna_state = DlnaState(adapter, adapter.state_changed_callback)
-        dlna_state._state = state_str
-        dlna_state._elapsed = 1234
-        dlna_state._volume = 50
-        dlna_state._muted = False
-        dlna_state._current_uri = "http://example.com/track.flac"
-        dlna_state._current_track_duration = 180000
+        dlna_state.state = state_str
+        dlna_state.elapsed = 1234
+        dlna_state.volume = 50
+        dlna_state.muted = False
+        dlna_state.current_uri = TrackUri("http://example.com/track.flac")
+        dlna_state.current_track_duration = 180000
         dlna_state.last_access_time = datetime.now(UTC) - timedelta(minutes=10)
         adapter.state = dlna_state
         return adapter
@@ -108,7 +99,7 @@ async def test_subscriber_last_seen_refresh_and_ttl(make_fake_dlna: FakeDlnaFact
     mgr.subscribers = {}
 
     with patch("sonoplay.plex.subscribe.settings", SimpleNamespace(subscriber_ttl_seconds=300)):
-        await mgr.add_subscriber("target-1", "client-1", "10.0.0.2", 32400, PlexProtocol.HTTP, 1)
+        await mgr.add_subscriber("target-1", "client-1", SubscriberEndpoint(PlexProtocol.HTTP, "10.0.0.2", 32400), 1)
         sub = mgr.get_subscriber("target-1", "client-1")
         assert sub is not None
 
@@ -124,12 +115,10 @@ async def test_subscriber_last_seen_refresh_and_ttl(make_fake_dlna: FakeDlnaFact
         assert mgr.cleanup_stale_subscribers() == 0
 
         sub.last_seen = stale_ts
-        await mgr.add_subscriber("target-1", "client-1", "10.0.0.99", 32500, PlexProtocol.HTTPS, 3)
+        await mgr.add_subscriber("target-1", "client-1", SubscriberEndpoint(PlexProtocol.HTTPS, "10.0.0.99", 32500), 3)
         same_sub = mgr.get_subscriber("target-1", "client-1")
         assert same_sub is sub
-        assert same_sub.host == "10.0.0.99"
-        assert same_sub.port == 32500
-        assert same_sub.protocol == "https"
+        assert same_sub.endpoint.timeline_url == "https://10.0.0.99:32500/:/timeline"
         assert same_sub.command_id == 3
         assert same_sub.last_seen > stale_ts
 
@@ -150,7 +139,7 @@ async def test_subscriber_last_seen_refresh_and_ttl(make_fake_dlna: FakeDlnaFact
 async def test_subscriber_send_backoff_and_recovery(make_fake_dlna: FakeDlnaFactory) -> None:
     mgr = SubscribeManager()
     mgr.subscribers = {}
-    await mgr.add_subscriber("target-1", "client-mobile", "10.0.0.5", 32400)
+    await mgr.add_subscriber("target-1", "client-mobile", SubscriberEndpoint(PlexProtocol.HTTP, "10.0.0.5", 32400))
     sub = mgr.get_subscriber("target-1", "client-mobile")
     assert sub is not None
     device = make_fake_dlna("target-1")
@@ -203,7 +192,7 @@ async def test_remove_subscriber_skips_stop_subscribe_when_active(make_adapter: 
     mgr = SubscribeManager()
     mgr.subscribers = {}
     adapter = make_adapter(uuid="dev-playing", state_str="PLAYING", has_queue=True)
-    await mgr.add_subscriber("dev-playing", "client-1", "10.0.0.5", 32400)
+    await mgr.add_subscriber("dev-playing", "client-1", SubscriberEndpoint(PlexProtocol.HTTP, "10.0.0.5", 32400))
 
     with (
         patch("sonoplay.plex.subscribe.get_device_by_uuid", AsyncMock(return_value=adapter.dlna)),
@@ -217,8 +206,8 @@ async def test_remove_subscriber_skips_stop_subscribe_when_active(make_adapter: 
 @pytest.mark.asyncio
 async def test_get_state_and_msg_for_device_preserve_playing_during_transition(make_adapter: AdapterFactory) -> None:
     adapter = make_adapter(uuid="dev-trans", state_str="STOPPED", has_queue=True)
-    adapter._transport_state_override = TransportStateOverride(
-        TransportState.TRANSITIONING, "http://example.com/2.flac"
+    adapter._operation = ActiveOperation(
+        1, TrackUri("http://example.com/2.flac"), target_paused=False, track_was_transcoded=False
     )
 
     state = await adapter.get_state()
@@ -231,7 +220,7 @@ async def test_get_state_and_msg_for_device_preserve_playing_during_transition(m
     assert msg != TIMELINE_STOPPED
     assert 'state="playing"' in msg
 
-    adapter._transport_state_override = None
+    adapter._operation = None
     adapter._auto_next_in_flight = True
     state_auto = await adapter.get_state()
     assert state_auto is not None and state_auto.state == "playing"
@@ -279,8 +268,6 @@ async def test_dlna_state_check_without_transport_reply_and_callback_runs_on_ada
 ) -> None:
     adapter = make_adapter(uuid="dev-check", state_str="PLAYING", has_queue=True)
     dlna_state = adapter.state
-    dlna_state.begin_change_session = MagicMock()
-    dlna_state.end_change_session = MagicMock(return_value=None)
     dlna_state.dlna.get_position_info = AsyncMock(
         return_value=PositionInfo(
             track_uri=TrackUri("http://example.com/track.flac"),
@@ -297,13 +284,11 @@ async def test_dlna_state_check_without_transport_reply_and_callback_runs_on_ada
 
     assert dlna_state.state == "PLAYING"
 
-    event = asyncio.Event()
-    adapter._active_operation_id = 1
-    adapter._active_target_uri = "http://example.com/track.flac"
-    adapter._active_operation_event = event
-    adapter._active_operation_state_ready = True
-    adapter._active_operation_uri_confirmed = False
-    adapter._active_operation_state_confirmed = False
+    operation = ActiveOperation(
+        1, TrackUri("http://example.com/track.flac"), target_paused=False, track_was_transcoded=False
+    )
+    operation.state_ready = True
+    adapter._operation = operation
 
     mock_loop = MagicMock(spec=asyncio.AbstractEventLoop)
     mock_loop.is_closed.return_value = False
@@ -317,7 +302,7 @@ async def test_dlna_state_check_without_transport_reply_and_callback_runs_on_ada
     adapter.state_changed_callback(changed, polled_transport=polled)
 
     mock_loop.call_soon_threadsafe.assert_called_once_with(adapter._on_state_change, changed, polled)
-    assert not event.is_set()
+    assert not operation.settled.is_set()
 
 
 @pytest.mark.asyncio

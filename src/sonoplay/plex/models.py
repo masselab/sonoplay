@@ -38,6 +38,13 @@ NO_MEDIA = TrackSource(part_key=None, container="", bitrate_kbps=0, sample_rate_
 _MEDIA_LIST = TypeAdapter(list[PlexMedia])
 
 
+def _zero_when_null(raw: JsonValue) -> JsonValue:
+    return 0 if raw is None else raw
+
+
+type DurationMs = Annotated[int, BeforeValidator(_zero_when_null)]
+
+
 def _source_of_first_media(raw_media: JsonValue) -> TrackSource:
     media_list = _MEDIA_LIST.validate_python(raw_media, strict=True)
     if not media_list:
@@ -60,7 +67,7 @@ class PlexTrack(PlexModel):
     key: str
     rating_key: str = Field(alias="ratingKey")
     play_queue_item_id: int = Field(alias="playQueueItemID")
-    duration: int | None = None
+    duration: DurationMs = 0
     title: str | None = None
     artist: str | None = Field(default=None, alias="grandparentTitle")
     album: str | None = Field(default=None, alias="parentTitle")

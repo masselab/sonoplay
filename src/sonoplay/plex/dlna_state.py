@@ -2,7 +2,7 @@ import asyncio
 from collections.abc import Awaitable
 from concurrent.futures import Future
 from contextlib import suppress
-from dataclasses import replace
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 import logging
 from threading import Thread, current_thread
@@ -14,7 +14,7 @@ from sonoplay.core.ids import TrackUri
 from sonoplay.dlna.renderer_replies import PositionInfo, TransportInfo
 from sonoplay.dlna.transport_state import TransportState
 from sonoplay.dlna.volume import convert_volume
-from sonoplay.plex.state_change import FieldChange, PolledTransport, StateChange, StateUpdate
+from sonoplay.plex.state_change import PolledTransport, RendererSnapshot, StateChange, StateUpdate
 from sonoplay.settings import settings
 
 if TYPE_CHECKING:
@@ -32,6 +32,18 @@ class StateChangeCallback(Protocol):
     ) -> None: ...
 
 
+@dataclass(frozen=True)
+class LoopRuntime:
+    thread: Thread
+    loop: asyncio.AbstractEventLoop
+    wake: asyncio.Event = field(default_factory=asyncio.Event)
+    change_session_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    @property
+    def is_ready(self) -> bool:
+        return self.thread.is_alive() and not self.loop.is_closed()
+
+
 class DlnaState:
     ACTIVE_POLL_INTERVAL_SECONDS = 0.8
     WATCHED_IDLE_POLL_INTERVAL_SECONDS = 5.0
@@ -44,50 +56,45 @@ class DlnaState:
     def __init__(self, adapter: "PlexDlnaAdapter", state_change_callback: StateChangeCallback) -> None:
         self.adapter = adapter
         self.dlna = adapter.dlna
-        self._state: TransportState | None = None
-        self._volume: int | None = None
-        self._elapsed: int = 0
-        self._current_uri: TrackUri | None = None
-        self._current_track_duration: int | None = None
-        self._muted: bool | None = None
+        self.state: TransportState | None = None
+        self.volume: int | None = None
+        self.elapsed = 0
+        self.current_uri: TrackUri | None = None
+        self.current_track_duration = 0
+        self.muted: bool | None = None
 
-        self.looping_thread: Thread | None = None
+        self._runtime: LoopRuntime | None = None
         self._thread_should_stop = False
         self._closed = False
-        self.running_loop: asyncio.AbstractEventLoop | None = None
         self.state_change_callback = state_change_callback
-        self._changed_state: StateChange | None = None
-        self.change_session_lock: asyncio.Lock | None = None
         self._check_all_next_loop = False
-        self.looping_wait_event: asyncio.Event | None = None
         self.last_access_time = datetime.now(UTC)
 
     def start_looping(self) -> None:
         if self._closed:
             return
-        if self.looping_thread is not None and self.looping_thread.is_alive():
+        previous = self._runtime
+        if previous is not None and previous.thread.is_alive():
             return
-        if self.looping_thread is not None and not self.looping_thread.is_alive():
-            try:
-                self.looping_thread.join(timeout=0)
-            except Exception as e:
-                logger.debug("Expected cleanup error joining thread: %s", e)
+        if previous is not None:
             logger.info("%s state restarting loop thread", self.dlna)
         self._thread_should_stop = False
-        self.running_loop = None
-        self.looping_wait_event = None
-        self.change_session_lock = None
         logger.info("%s state start looping", self.dlna)
-        loop_thread = Thread(target=self.background_loop, name=f"Dlna State Thread {str(self.dlna)}", daemon=True)
-        loop_thread.start()
-        self.looping_thread = loop_thread
+        runtime: LoopRuntime
 
-    def background_loop(self) -> None:
-        own_loop = asyncio.new_event_loop()
-        self.running_loop = own_loop
+        def run_loop() -> None:
+            self.background_loop(runtime)
+
+        loop_thread = Thread(target=run_loop, name=f"Dlna State Thread {str(self.dlna)}", daemon=True)
+        runtime = LoopRuntime(thread=loop_thread, loop=asyncio.new_event_loop())
+        self._runtime = runtime
+        loop_thread.start()
+
+    def background_loop(self, runtime: LoopRuntime) -> None:
+        own_loop = runtime.loop
         asyncio.set_event_loop(own_loop)
         try:
-            own_loop.run_until_complete(self._check_loop())
+            own_loop.run_until_complete(self._check_loop(runtime))
         finally:
             try:
                 pending = asyncio.all_tasks(own_loop)
@@ -96,32 +103,33 @@ class DlnaState:
                         task.cancel()
                     own_loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
             finally:
-                self.running_loop = None
                 own_loop.close()
 
-    def begin_change_session(self) -> None:
-        self._changed_state = StateChange()
+    def snapshot(self) -> RendererSnapshot:
+        return RendererSnapshot(
+            state=self.state,
+            volume=self.volume,
+            elapsed=self.elapsed,
+            current_uri=self.current_uri,
+            current_track_duration=self.current_track_duration,
+            muted=self.muted,
+        )
 
-    def end_change_session(self) -> StateChange | None:
-        s = self._changed_state
-        self._changed_state = None
-        return s
+    def changes_since(self, before: RendererSnapshot) -> StateChange:
+        return StateChange.between(before, self.snapshot())
 
     def _wakeup_loop(self) -> None:
-        loop = self.running_loop
-        event = self.looping_wait_event
-        if loop is None or event is None:
-            return
-        if loop.is_closed():
+        runtime = self._runtime
+        if runtime is None or runtime.loop.is_closed():
             return
         try:
             current_loop = asyncio.get_running_loop()
         except RuntimeError:
             current_loop = None
-        if current_loop is loop:
-            event.set()
-        elif loop.is_running():
-            loop.call_soon_threadsafe(event.set)
+        if current_loop is runtime.loop:
+            runtime.wake.set()
+        elif runtime.loop.is_running():
+            runtime.loop.call_soon_threadsafe(runtime.wake.set)
 
     @property
     def check_all_next_loop(self) -> bool:
@@ -135,74 +143,6 @@ class DlnaState:
         if value:
             self._wakeup_loop()
 
-    @property
-    def state(self) -> TransportState | None:
-        return self._state
-
-    @state.setter
-    def state(self, value: TransportState | None) -> None:
-        recording = self._changed_state
-        if recording is not None and self._state != value:
-            self._changed_state = replace(recording, state=FieldChange(self._state, value))
-        self._state = value
-
-    @property
-    def volume(self) -> int | None:
-        return self._volume
-
-    @volume.setter
-    def volume(self, value: int | None) -> None:
-        recording = self._changed_state
-        if recording is not None and self._volume != value:
-            self._changed_state = replace(recording, volume=FieldChange(self._volume, value))
-        self._volume = value
-
-    @property
-    def elapsed(self) -> int:
-        return self._elapsed
-
-    @elapsed.setter
-    def elapsed(self, value: int) -> None:
-        recording = self._changed_state
-        if recording is not None and self._elapsed != value:
-            self._changed_state = replace(recording, elapsed=FieldChange(self._elapsed, value))
-        self._elapsed = value
-
-    @property
-    def current_uri(self) -> TrackUri | None:
-        return self._current_uri
-
-    @current_uri.setter
-    def current_uri(self, value: TrackUri | None) -> None:
-        recording = self._changed_state
-        if recording is not None and self._current_uri != value:
-            self._changed_state = replace(recording, current_uri=FieldChange(self._current_uri, value))
-        self._current_uri = value
-
-    @property
-    def current_track_duration(self) -> int | None:
-        return self._current_track_duration
-
-    @current_track_duration.setter
-    def current_track_duration(self, value: int | None) -> None:
-        recording = self._changed_state
-        if recording is not None and self._current_track_duration != value:
-            self._changed_state = replace(
-                recording, current_track_duration=FieldChange(self._current_track_duration, value)
-            )
-        self._current_track_duration = value
-
-    @property
-    def muted(self) -> bool | None:
-        return self._muted
-
-    @muted.setter
-    def muted(self, value: bool | None) -> None:
-        recording = self._changed_state
-        if recording is not None and self._muted != value:
-            self._changed_state = replace(recording, muted=FieldChange(self._muted, value))
-        self._muted = value
-
     def touch_access_time(self) -> None:
         self.last_access_time = datetime.now(UTC)
         self._wakeup_loop()
@@ -215,24 +155,17 @@ class DlnaState:
         await asyncio.to_thread(self._join_loop_thread)
 
     def _wake_sleeping_loop_thread(self) -> None:
-        running_loop = self.running_loop
-        looping_event = self.looping_wait_event
-
-        if running_loop is not None and not running_loop.is_closed():
-
-            def _wake() -> None:
-                if looping_event is not None:
-                    looping_event.set()
-
-            loop_closed_meanwhile = RuntimeError
-            with suppress(loop_closed_meanwhile):
-                running_loop.call_soon_threadsafe(_wake)
-        elif looping_event is not None:
-            looping_event.set()
+        runtime = self._runtime
+        if runtime is None:
+            return
+        loop_closed_meanwhile = RuntimeError
+        with suppress(loop_closed_meanwhile):
+            runtime.loop.call_soon_threadsafe(runtime.wake.set)
 
     def _join_loop_thread(self) -> None:
-        if self.looping_thread is not None and self.looping_thread.is_alive():
-            self.looping_thread.join(timeout=self.SHUTDOWN_JOIN_TIMEOUT_SECONDS)
+        runtime = self._runtime
+        if runtime is not None and runtime.thread.is_alive():
+            runtime.thread.join(timeout=self.SHUTDOWN_JOIN_TIMEOUT_SECONDS)
 
     def __repr__(self) -> str:
         return (
@@ -252,10 +185,10 @@ class DlnaState:
 
     async def check(self, client: aiohttp.ClientSession, check_count: int = 0) -> None:
         check_all = self.check_all_next_loop
-        operation_id = self.adapter._active_operation_id
+        operation = self.adapter.active_operation
         wants_transport = (
             check_count % self.TRANSPORT_POLL_EVERY == 0
-            or bool(operation_id)
+            or operation is not None
             or self.state == TransportState.TRANSITIONING
             or check_all
         )
@@ -269,14 +202,14 @@ class DlnaState:
             self._poll(self.dlna.get_volume(client=client) if wants_volume else None),
             self._poll(self.dlna.get_mute(client=client) if wants_mute else None),
         )
-        self.begin_change_session()
+        before = self.snapshot()
         if position is not None:
             self.elapsed = position.elapsed_ms
             self.current_uri = position.track_uri
             self.current_track_duration = position.track_duration_ms
             if (
                 transport is None
-                and not self._changed_state
+                and not self.changes_since(before)
                 and self.state in (TransportState.TRANSITIONING, TransportState.PLAYING)
             ):
                 if __debug__:
@@ -288,11 +221,9 @@ class DlnaState:
             self.volume = convert_volume(device_volume, self.dlna.volume_max, self.dlna.volume_min, 100, 0, 1)
         if muted is not None:
             self.muted = muted
-        changed_state = self.end_change_session()
-        if changed_state is None:
-            return
+        changed_state = self.changes_since(before)
         polled = self._polled_transport(position, transport)
-        same_operation_still_active = bool(operation_id) and operation_id == self.adapter._active_operation_id
+        same_operation_still_active = operation is not None and operation is self.adapter.active_operation
         if same_operation_still_active and polled is not None:
             self.state_change_callback(changed_state, polled_transport=polled)
         elif changed_state:
@@ -315,53 +246,46 @@ class DlnaState:
             return self.WATCHED_IDLE_POLL_INTERVAL_SECONDS
         return self.ACTIVE_POLL_INTERVAL_SECONDS
 
-    async def wait_for_next_loop(self) -> None:
-        if self.looping_wait_event is None:
-            return
+    async def wait_for_next_loop(self, wake: asyncio.Event) -> None:
         try:
-            await asyncio.wait_for(self.looping_wait_event.wait(), timeout=self.loop_interval)
+            await asyncio.wait_for(wake.wait(), timeout=self.loop_interval)
         except TimeoutError:
             pass
         except Exception as e:
             logger.debug("Expected cleanup error during loop wait: %s", e)
-        self.looping_wait_event.clear()
+        wake.clear()
 
-    async def _check_loop(self) -> None:
+    async def _check_loop(self, runtime: LoopRuntime) -> None:
         logger.debug("state loop %s begin in %s", self.dlna.name, current_thread().name)
-        if self.change_session_lock is None:
-            self.change_session_lock = asyncio.Lock()
-        if self.looping_wait_event is None:
-            self.looping_wait_event = asyncio.Event()
         async with aiohttp.ClientSession() as client:
             check_count = 0
             one_batch_count = 500
             while not self._thread_should_stop:
                 try:
-                    async with self.change_session_lock:
+                    async with runtime.change_session_lock:
                         await self.check(client, check_count=check_count)
                 except Exception:
                     logger.exception("%s state poll failed", self.dlna.name)
                 check_count += 1
                 if check_count > one_batch_count:
                     check_count = 0
-                await self.wait_for_next_loop()
+                await self.wait_for_next_loop(runtime.wake)
         logger.debug("%s state loop stopped", self.dlna.name)
 
     def update(self, change: StateUpdate) -> None:
         if self._next_values(change) is None:
             return
-        loop_obj = self.running_loop
-        loop_alive = self.looping_thread is not None and self.looping_thread.is_alive()
-        loop_ready = loop_alive and loop_obj is not None and not loop_obj.is_closed()
-        if not loop_ready:
+        runtime = self._runtime
+        if runtime is None or not runtime.is_ready:
             self.start_looping()
             self._apply_update_without_loop(change)
             return
-        assert loop_obj is not None
-        if current_thread() == self.looping_thread:
-            loop_obj.create_task(self.update_in_thread(change))
+        if current_thread() is runtime.thread:
+            runtime.loop.create_task(self.update_in_thread(change, runtime.change_session_lock))
         else:
-            future = asyncio.run_coroutine_threadsafe(self.update_in_thread(change), loop_obj)
+            future = asyncio.run_coroutine_threadsafe(
+                self.update_in_thread(change, runtime.change_session_lock), runtime.loop
+            )
             future.add_done_callback(self._log_failed_update)
 
     def _log_failed_update(self, future: Future[None]) -> None:
@@ -377,23 +301,21 @@ class DlnaState:
         return None if next_values == (self.state, self.current_uri, self.elapsed) else next_values
 
     def _apply(self, next_state: TransportState | None, next_uri: TrackUri | None, next_elapsed: int) -> None:
-        self.begin_change_session()
+        before = self.snapshot()
         self.state = next_state
         self.current_uri = next_uri
         self.elapsed = next_elapsed
-        changed = self.end_change_session()
+        changed = self.changes_since(before)
         if changed:
             self.state_change_callback(changed)
 
-    async def update_in_thread(self, change: StateUpdate) -> None:
+    async def update_in_thread(self, change: StateUpdate, change_session_lock: asyncio.Lock) -> None:
         next_values = self._next_values(change)
         if next_values is None:
             return
         if __debug__:
             logger.debug("%s real update state from sub %s %s %s", self.dlna.name, *next_values)
-        if self.change_session_lock is None:
-            self.change_session_lock = asyncio.Lock()
-        async with self.change_session_lock:
+        async with change_session_lock:
             self._apply(*next_values)
 
     def _apply_update_without_loop(self, change: StateUpdate) -> None:

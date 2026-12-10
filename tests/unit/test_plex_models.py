@@ -133,6 +133,16 @@ def test_parsed_tracks_cannot_be_changed() -> None:
         track.title = "Edited"
 
 
+@pytest.mark.parametrize(("raw", "expected"), [({}, 0), ({"duration": None}, 0), ({"duration": 215000}, 215000)])
+def test_track_duration_is_milliseconds_with_zero_for_unknown(raw: dict[str, object], expected: int) -> None:
+    assert PlexTrack.model_validate_json(_track_json(**raw)).duration == expected
+
+
+def test_track_with_a_text_duration_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        PlexTrack.model_validate_json(_track_json(duration="3:35"))
+
+
 def test_display_title_and_artist_name_a_track_plex_did_not_describe() -> None:
     bare = PlexTrack.model_validate({"key": "/library/metadata/8", "ratingKey": "8", "playQueueItemID": 12})
     named = bare.model_copy(update={"title": "Song", "artist": "Band"})

@@ -26,13 +26,38 @@ class FieldChange[T]:
 
 
 @dataclass(frozen=True)
+class RendererSnapshot:
+    state: TransportState | None
+    volume: int | None
+    elapsed: int
+    current_uri: TrackUri | None
+    current_track_duration: int
+    muted: bool | None
+
+
+def _change[T](old: T, new: T) -> FieldChange[T] | None:
+    return None if old == new else FieldChange(old, new)
+
+
+@dataclass(frozen=True)
 class StateChange:
     state: FieldChange[TransportState | None] | None = None
     volume: FieldChange[int | None] | None = None
     elapsed: FieldChange[int] | None = None
     current_uri: FieldChange[TrackUri | None] | None = None
-    current_track_duration: FieldChange[int | None] | None = None
+    current_track_duration: FieldChange[int] | None = None
     muted: FieldChange[bool | None] | None = None
+
+    @classmethod
+    def between(cls, before: RendererSnapshot, after: RendererSnapshot) -> Self:
+        return cls(
+            state=_change(before.state, after.state),
+            volume=_change(before.volume, after.volume),
+            elapsed=_change(before.elapsed, after.elapsed),
+            current_uri=_change(before.current_uri, after.current_uri),
+            current_track_duration=_change(before.current_track_duration, after.current_track_duration),
+            muted=_change(before.muted, after.muted),
+        )
 
     @property
     def changed_fields(self) -> frozenset[StateField]:
@@ -101,10 +126,6 @@ class StateUpdate:
             uri=UriUpdate.KEEP if event.uri is None else event.uri,
             elapsed_ms=event.elapsed_ms,
         )
-
-    @classmethod
-    def replacing_uri(cls, uri: TrackUri | None) -> Self:
-        return cls(uri=UriUpdate.CLEAR if uri is None else uri)
 
     def next_uri(self, current: TrackUri | None) -> TrackUri | None:
         match self.uri:

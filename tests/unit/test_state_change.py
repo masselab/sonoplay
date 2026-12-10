@@ -3,7 +3,15 @@ import asyncio
 from sonoplay.core.ids import TrackUri
 from sonoplay.dlna.renderer_replies import TransportChangeEvent
 from sonoplay.dlna.transport_state import TransportState
-from sonoplay.plex.state_change import FieldChange, StateChange, StateChangeWaiter, StateField, StateUpdate, UriUpdate
+from sonoplay.plex.state_change import (
+    FieldChange,
+    RendererSnapshot,
+    StateChange,
+    StateChangeWaiter,
+    StateField,
+    StateUpdate,
+    UriUpdate,
+)
 
 
 def test_empty_change_is_falsy() -> None:
@@ -56,6 +64,26 @@ def test_event_with_uri_replaces_the_current_uri() -> None:
     assert update.elapsed_ms == 0
 
 
-def test_replacing_uri_with_none_clears_it() -> None:
-    assert StateUpdate.replacing_uri(None).next_uri(TrackUri("http://pms/a.flac")) is None
-    assert StateUpdate.replacing_uri(TrackUri("http://pms/b.flac")).uri == "http://pms/b.flac"
+def _snapshot(**overrides: object) -> RendererSnapshot:
+    values: dict[str, object] = {
+        "state": TransportState.PLAYING,
+        "volume": 30,
+        "elapsed": 1000,
+        "current_uri": TrackUri("http://pms/a.flac"),
+        "current_track_duration": 180000,
+        "muted": False,
+    }
+    values.update(overrides)
+    return RendererSnapshot(**values)
+
+
+def test_change_between_equal_snapshots_is_empty() -> None:
+    assert not StateChange.between(_snapshot(), _snapshot())
+
+
+def test_change_between_snapshots_holds_only_the_fields_that_moved() -> None:
+    change = StateChange.between(_snapshot(), _snapshot(state=TransportState.STOPPED, current_uri=None))
+
+    assert change.changed_fields == {StateField.STATE, StateField.CURRENT_URI}
+    assert (change.old_state, change.new_state) == (TransportState.PLAYING, TransportState.STOPPED)
+    assert change.new_uri is None

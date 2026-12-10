@@ -6,10 +6,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from sonoplay.plex.adapters import PlexDlnaAdapter, adapters
+from sonoplay.core.ids import TrackUri
+from sonoplay.plex.adapters import ActiveOperation, PlexDlnaAdapter, adapters
 from sonoplay.plex.dlna_state import DlnaState
+from sonoplay.plex.server import PlexProtocol
 from sonoplay.plex.state_change import FieldChange, StateChange, StateChangeWaiter
-from sonoplay.plex.subscribe import SubscribeManager, sub_man
+from sonoplay.plex.subscribe import SubscribeManager, SubscriberEndpoint, sub_man
 
 type AdapterFactory = Callable[..., PlexDlnaAdapter]
 
@@ -31,21 +33,13 @@ def make_adapter(make_fake_dlna: Callable[[str], MagicMock]) -> AdapterFactory:
         adapter.dlna = make_fake_dlna(uuid)
         adapter.dlna.stop = AsyncMock()
         adapter.loop = asyncio.get_running_loop()
-        adapter._active_operation_id = 0
-        adapter._active_target_uri = None
-        adapter._active_operation_event = None
-        adapter._active_operation_uri_confirmed = False
-        adapter._active_operation_state_ready = False
-        adapter._active_operation_state_confirmed = False
-        adapter._active_operation_target_paused = False
-        adapter._transport_state_override = None
+        adapter._operation = None
         adapter._transport_cancel_requested = False
-        adapter._last_operation_finish_time = None
+        adapter._false_stop_protection_until = 0.0
         adapter._last_finished_target_uri = None
         adapter._in_false_stop_recovery = False
         adapter._auto_next_in_flight = False
-        adapter._seen_playing_since_operation = False
-        adapter._controlled_by_virtual_device = False
+        adapter._virtual_controller = None
         adapter._suppress_auto_next = False
         adapter._transport_lock = asyncio.Lock()
         adapter.wait_state_change_events = []
@@ -55,9 +49,9 @@ def make_adapter(make_fake_dlna: Callable[[str], MagicMock]) -> AdapterFactory:
 
         with patch.object(DlnaState, "start_looping"):
             state = DlnaState(adapter, adapter.state_changed_callback)
-        state._state = state_str
-        state._elapsed = 12000
-        state._current_uri = None
+        state.state = state_str
+        state.elapsed = 12000
+        state.current_uri = None
         adapter.state = state
         return adapter
 
@@ -69,7 +63,7 @@ async def test_remove_subscriber_stops_subscribe_when_stopped_even_with_queue(ma
     mgr = SubscribeManager()
     mgr.subscribers = {}
     adapter = make_adapter(uuid="dev-stopped", state_str="STOPPED", has_queue=True)
-    await mgr.add_subscriber("dev-stopped", "client-1", "10.0.0.5", 32400)
+    await mgr.add_subscriber("dev-stopped", "client-1", SubscriberEndpoint(PlexProtocol.HTTP, "10.0.0.5", 32400))
 
     with (
         patch("sonoplay.plex.subscribe.get_device_by_uuid", AsyncMock(return_value=adapter.dlna)),
@@ -100,8 +94,12 @@ async def test_remove_subscriber_skips_stop_subscribe_when_actively_playing(
     mgr.subscribers = {}
     adapter = make_adapter(uuid="dev-active", state_str=state_str, has_queue=True)
     adapter._auto_next_in_flight = auto_next
-    adapter._active_operation_id = op_id
-    await mgr.add_subscriber("dev-active", "client-1", "10.0.0.5", 32400)
+    adapter._operation = (
+        ActiveOperation(op_id, TrackUri("http://pms/a.flac"), target_paused=False, track_was_transcoded=False)
+        if op_id
+        else None
+    )
+    await mgr.add_subscriber("dev-active", "client-1", SubscriberEndpoint(PlexProtocol.HTTP, "10.0.0.5", 32400))
 
     with (
         patch("sonoplay.plex.subscribe.get_device_by_uuid", AsyncMock(return_value=adapter.dlna)),
@@ -119,7 +117,7 @@ async def test_remove_subscriber_stops_subscribe_when_detached_even_if_external_
     mgr = SubscribeManager()
     mgr.subscribers = {}
     adapter = make_adapter(uuid="dev-detached", state_str="PLAYING", has_queue=False)
-    await mgr.add_subscriber("dev-detached", "client-1", "10.0.0.5", 32400)
+    await mgr.add_subscriber("dev-detached", "client-1", SubscriberEndpoint(PlexProtocol.HTTP, "10.0.0.5", 32400))
 
     with (
         patch("sonoplay.plex.subscribe.get_device_by_uuid", AsyncMock(return_value=adapter.dlna)),
@@ -138,8 +136,8 @@ async def test_cleanup_stale_subscribers_stops_idle_dlna_and_keeps_playing_alive
     idle_adapter = make_adapter(uuid="dev-idle", state_str="STOPPED", has_queue=True)
     playing_adapter = make_adapter(uuid="dev-play", state_str="PLAYING", has_queue=True)
 
-    await mgr.add_subscriber("dev-idle", "c1", "10.0.0.5", 32400)
-    await mgr.add_subscriber("dev-play", "c2", "10.0.0.6", 32400)
+    await mgr.add_subscriber("dev-idle", "c1", SubscriberEndpoint(PlexProtocol.HTTP, "10.0.0.5", 32400))
+    await mgr.add_subscriber("dev-play", "c2", SubscriberEndpoint(PlexProtocol.HTTP, "10.0.0.6", 32400))
     stale_time = datetime.now(UTC) - timedelta(seconds=90)
     mgr.subscribers["dev-idle"][0].last_seen = stale_time
     mgr.subscribers["dev-play"][0].last_seen = stale_time
@@ -212,12 +210,11 @@ async def test_no_false_takeover_on_cleared_html_escaped_or_active_op(make_adapt
         adapter.state_changed_callback(
             StateChange(current_uri=FieldChange(None, html_escaped_plex_uri), state=FieldChange(None, "PLAYING"))
         )
-        adapter._active_operation_id = 42
-        adapter._active_target_uri = plex_uri
+        adapter._operation = ActiveOperation(42, TrackUri(plex_uri), target_paused=False, track_was_transcoded=False)
         adapter.state_changed_callback(
             StateChange(current_uri=FieldChange(None, "spotify:track:xyz"), state=FieldChange(None, "PLAYING"))
         )
-        adapter._active_operation_id = 0
+        adapter._operation = None
         await _run_threadsafe_scheduled_callbacks()
 
     assert adapter.queue is not None
@@ -233,7 +230,7 @@ async def test_notify_device_disconnected_drops_clients_and_stops_idle_subscript
     mgr.subscribers = {}
     mgr.last_server_notify_state = {"dev-gone": "playing"}
     adapter = make_adapter(uuid="dev-gone", state_str="STOPPED", has_queue=False)
-    await mgr.add_subscriber("dev-gone", "client-1", "10.0.0.5", 32400)
+    await mgr.add_subscriber("dev-gone", "client-1", SubscriberEndpoint(PlexProtocol.HTTP, "10.0.0.5", 32400))
     send = AsyncMock()
 
     with (

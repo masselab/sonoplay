@@ -8,7 +8,7 @@ import aiohttp
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from sonoplay.core.http import http_session
-from sonoplay.core.ids import PIN_ID_PATTERN, PinId, PlexToken, parse_plex_token
+from sonoplay.core.ids import PIN_ID_PATTERN, DeviceId, PinId, PlexToken, parse_plex_token
 from sonoplay.dlna.xml import element, parse_xml
 from sonoplay.plex.headers import PlexDeviceLike, pms_header
 from sonoplay.settings import settings
@@ -38,7 +38,7 @@ class PinCacheEntry:
     added: float
 
 
-_pin_cache: dict[str, PinCacheEntry] = {}
+_pin_cache: dict[DeviceId, PinCacheEntry] = {}
 PIN_CACHE_DURATION = timedelta(minutes=15)
 
 
@@ -69,7 +69,7 @@ def evict_if_needed() -> int:
     return removed
 
 
-def _cached_unexpired_pin(device_uuid: str, now: datetime) -> PlexTvPin | None:
+def _cached_unexpired_pin(device_uuid: DeviceId, now: datetime) -> PlexTvPin | None:
     cached = _pin_cache.get(device_uuid)
     if cached is not None and cached.expires > now:
         return cached.pin
@@ -98,7 +98,7 @@ async def get_pin(device: PlexDeviceLike) -> PlexTvPin:
         raise
 
 
-def clear_pin_cache(uuid: str) -> None:
+def clear_pin_cache(uuid: DeviceId) -> None:
     _pin_cache.pop(uuid, None)
 
 

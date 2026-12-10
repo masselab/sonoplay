@@ -65,7 +65,7 @@ async def _fetch_page(plex_lib: PlexLib, resource: str) -> PlexPlayQueuePage:
 
 
 def _exceeds_limit(value: int, limit: int | None) -> bool:
-    return limit is not None and 0 < limit < value
+    return limit is not None and limit < value
 
 
 class PlayQueue:
@@ -221,9 +221,10 @@ class PlayQueue:
 
     def is_track_playable(self, track: PlexTrack) -> bool:
         source = track.source
+        limits = settings.datastore.get_audio_settings()
         return not (
-            _exceeds_limit(source.bitrate_kbps, settings.audio_transcode_threshold_kbps)
-            or _exceeds_limit(source.sample_rate_hz, settings.audio_transcode_max_sample_rate_hz)
+            _exceeds_limit(source.bitrate_kbps, limits.bitrate_kbps)
+            or _exceeds_limit(source.sample_rate_hz, limits.sample_rate_hz)
         )
 
     @property

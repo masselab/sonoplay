@@ -8,7 +8,7 @@ import pytest
 from sonoplay.core.ids import PlexToken
 from sonoplay.dlna.virtual import registry, store
 from sonoplay.dlna.virtual.devices import VirtualDlnaDevice
-from sonoplay.dlna.virtual.store import MemberCapabilityDict, VirtualDeviceDefinition
+from sonoplay.dlna.virtual.store import MemberCapability, VirtualDeviceDefinition
 from sonoplay.settings import Settings
 from sonoplay.settings.datastore import JsonValue
 
@@ -47,12 +47,12 @@ def _heterogeneous_definition() -> VirtualDeviceDefinition:
     return VirtualDeviceDefinition(
         uuid="virtual-1",
         name="Living room",
-        member_uuids=["uuid:a", "uuid:b"],
+        member_uuids=("uuid:a", "uuid:b"),
         capabilities_hash="hash",
         is_heterogeneous=True,
         member_capabilities={
-            "uuid:a": MemberCapabilityDict(volume_min=0, volume_max=60, volume_step=1, capability_hash="a"),
-            "uuid:b": MemberCapabilityDict(volume_min=0, volume_max=100, volume_step=1, capability_hash="b"),
+            "uuid:a": MemberCapability(volume_min=0, volume_max=60, volume_step=1, capability_hash="a"),
+            "uuid:b": MemberCapability(volume_min=0, volume_max=100, volume_step=1, capability_hash="b"),
         },
     )
 

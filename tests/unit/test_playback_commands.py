@@ -127,4 +127,4 @@ def test_failed_write_leaves_the_cached_token_unchanged(tmp_path: Path) -> None:
 def test_audio_limits_not_saved_in_the_ui_follow_the_environment(tmp_path: Path) -> None:
     settings = Settings(config_path=str(tmp_path), audio_transcode_threshold_kbps=900)
 
-    assert JSONDataStore(settings).get_audio_settings()["bitrate_kbps"] == 900
+    assert JSONDataStore(settings).get_audio_settings().bitrate_kbps == 900

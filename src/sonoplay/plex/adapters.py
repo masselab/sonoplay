@@ -30,7 +30,7 @@ import math
 import random
 from threading import current_thread
 import time
-from typing import TYPE_CHECKING, Literal, Optional, TypedDict
+from typing import TYPE_CHECKING, Literal, Optional
 import weakref
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -84,12 +84,12 @@ class TransportOperationSnapshot:
     override: TransportStateOverride | None
 
 
-class StatsSnapshotDict(TypedDict):
+@dataclass(frozen=True)
+class StatsSnapshot:
     play_count: int
     play_duration_ms: int
     current_session_ms: int
     status: DeviceStatus
-    ip: str
 
 
 class PmsTimelineParams(BaseModel):
@@ -309,8 +309,8 @@ class PlexDlnaAdapter:
         self.wait_state_change_events: list[StateChangeWaiter] = []
         self.current_track_info: PlexTrack | None = None
         stored_stats = settings.get_device_stats(self.dlna.uuid)
-        self.stats_play_count: int = stored_stats["play_count"]
-        self.stats_play_duration_ms: int = stored_stats["play_duration_ms"]
+        self.stats_play_count: int = stored_stats.play_count
+        self.stats_play_duration_ms: int = stored_stats.play_duration_ms
         self.stats_session_start: datetime | None = None
         self._controlled_by_virtual_device = False
         self._virtual_controller_ref: weakref.ReferenceType[VirtualDlnaDevice] | None = None
@@ -410,7 +410,7 @@ class PlexDlnaAdapter:
         return True
 
     def _device_may_stop_between_set_uri_and_play(self) -> bool:
-        return get_device_quirks(self.dlna)["ignore_premature_stopped"]
+        return get_device_quirks(self.dlna).ignore_premature_stopped
 
     def _premature_stopped_grace_expired(self) -> bool:
         if not self._operation_start_time:
@@ -820,20 +820,19 @@ class PlexDlnaAdapter:
             status = DeviceStatus.PLAYING if current_state == TransportState.PLAYING else DeviceStatus.ONLINE
             _persist_stats(settings.mark_device_status, self.dlna.uuid, status)
 
-    def stats_snapshot(self) -> StatsSnapshotDict:
+    def stats_snapshot(self) -> StatsSnapshot:
         session_start = self.stats_session_start
         playing = session_start is not None and self.state.state == TransportState.PLAYING
         current_session_ms = 0
         if playing and session_start is not None:
             current_session_ms = int((datetime.now(UTC) - session_start).total_seconds() * 1000)
         status = DeviceStatus.PLAYING if playing else DeviceStatus.ONLINE
-        return {
-            "play_count": self.stats_play_count,
-            "play_duration_ms": self.stats_play_duration_ms,
-            "current_session_ms": current_session_ms,
-            "status": status,
-            "ip": self.dlna.ip,
-        }
+        return StatsSnapshot(
+            play_count=self.stats_play_count,
+            play_duration_ms=self.stats_play_duration_ms,
+            current_session_ms=current_session_ms,
+            status=status,
+        )
 
     async def play_media(
         self, container_key: PlayQueueKey, server: PlexServer, offset: int = 0, paused: bool = False

@@ -13,7 +13,7 @@ from aiohttp import ClientConnectionError, ClientConnectorError
 
 from sonoplay.core.host_ip import host_ip_source
 from sonoplay.core.http import http_session
-from sonoplay.core.ids import ConnectionHost, LocationUrl, Sid, TrackUri, location_host, parse_sid
+from sonoplay.core.ids import ConnectionHost, DeviceId, LocationUrl, Sid, TrackUri, location_host, parse_sid
 from sonoplay.core.tasks import spawn_on
 from sonoplay.dlna.device_events import announce_device_disconnected
 from sonoplay.dlna.quirks import get_device_quirks
@@ -185,7 +185,7 @@ async def add_device(device: "DlnaDevice") -> bool:
         return True
 
 
-async def remove_device(uuid: str) -> bool:
+async def remove_device(uuid: DeviceId) -> bool:
     async with devices_lock:
         index = next((i for i, device in enumerate(devices) if device.uuid == uuid), None)
         if index is None:
@@ -278,7 +278,7 @@ class DlnaDeviceService:
             self.control_url,
             data=payload.encode("utf8"),
             headers=headers,
-            timeout=aiohttp.ClientTimeout(total=settings.http_timeout_dlna),
+            timeout=aiohttp.ClientTimeout(total=get_device_quirks(self.device).control_timeout),
         ) as response:
             if response.ok:
                 self.device.repeat_error_count = 0
@@ -346,12 +346,6 @@ class DlnaDeviceService:
         )
         self.device.count_connection_failure()
 
-    def effective_subscribe_timeout(self, timeout_sec: int | None = None) -> int:
-        if timeout_sec is not None:
-            return timeout_sec
-        quirks = get_device_quirks(self.device)
-        return quirks.get("subscription_timeout") or settings.dlna_subscribe_timeout
-
     def _mark_subscribed(self, sid: Sid | None, effective_timeout: int) -> None:
         now = datetime.now(UTC)
         self.subscription = Subscribed(
@@ -367,8 +361,7 @@ class DlnaDeviceService:
             case NotSubscribed() | SubscribeFailing():
                 return False
 
-    async def subscribe(self, timeout_sec: int | None = None, force: bool = False) -> bool | None:
-        effective_timeout = self.effective_subscribe_timeout(timeout_sec)
+    async def subscribe(self, effective_timeout: int, force: bool = False) -> bool | None:
         callback_host = host_ip_source.callback_host()
         if callback_host is None:
             logger.warning("dlna subscribe no host ip")
@@ -581,10 +574,10 @@ class DlnaDevice:
         logger.debug("%s wait_for_can_play: timeout after %.1fs", self.name, max_wait)
         return False
 
-    async def subscribe(self, timeout_sec: int | None = None, force: bool = False) -> bool | None:
-        return await self.av_transport.subscribe(timeout_sec=timeout_sec, force=force)
+    async def subscribe(self, effective_timeout: int, force: bool = False) -> bool | None:
+        return await self.av_transport.subscribe(effective_timeout, force=force)
 
-    async def loop_subscribe(self, timeout_sec: int | None = None) -> None:
+    async def loop_subscribe(self) -> None:
         service = self.av_transport
         if service.subscribe_loop_token is not None:
             return
@@ -593,9 +586,9 @@ class DlnaDevice:
         last_error: str | None = None
 
         while service.subscribe_loop_token is token:
-            effective_timeout = service.effective_subscribe_timeout(timeout_sec)
+            effective_timeout = get_device_quirks(self).subscription_timeout
             try:
-                subscribed = await self.subscribe(timeout_sec=effective_timeout, force=True)
+                subscribed = await self.subscribe(effective_timeout, force=True)
                 if not subscribed:
                     await asyncio.sleep(min(effective_timeout, SUBSCRIBE_RETRY_AFTER_ERROR_SECONDS))
                     continue
@@ -644,6 +637,6 @@ class DlnaDevice:
         return self.uuid == other.uuid
 
 
-async def get_physical_device_by_uuid(uuid: str) -> "DlnaDevice | None":
+async def get_physical_device_by_uuid(uuid: DeviceId) -> "DlnaDevice | None":
     async with devices_lock:
         return next((device for device in devices if device.uuid == uuid), None)

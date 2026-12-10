@@ -1,5 +1,5 @@
 from sonoplay.dlna.renderer_replies import ActionResponse, PositionInfo, TransportChangeEvent, parse_soap_reply
-from sonoplay.dlna.xml import escape_bare_ampersands, parse_xml
+from sonoplay.dlna.xml import escape_bare_ampersands
 
 STREAM_URL = "http://192.0.2.1:32400/audio/start.mp3?path=%2Flibrary%2Fmetadata%2F1&session=abc&protocol=http"
 
@@ -35,7 +35,7 @@ def test_escape_bare_ampersands_keeps_existing_entities():
 
 
 def test_notify_with_url_in_last_change_parses_into_a_transport_event():
-    event = TransportChangeEvent.from_notify(parse_xml(NOTIFY_WITH_ONCE_ESCAPED_URL_IN_LAST_CHANGE))
+    event = TransportChangeEvent.from_notify(NOTIFY_WITH_ONCE_ESCAPED_URL_IN_LAST_CHANGE)
     assert event is not None
     assert event.uri == STREAM_URL
     assert event.state == "PLAYING"

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 from collections.abc import Awaitable
 from concurrent.futures import Future
@@ -53,7 +55,7 @@ class DlnaState:
     CLIENT_INACTIVE_AFTER = timedelta(seconds=90)
     SHUTDOWN_JOIN_TIMEOUT_SECONDS = 2.0
 
-    def __init__(self, adapter: "PlexDlnaAdapter", state_change_callback: StateChangeCallback) -> None:
+    def __init__(self, adapter: PlexDlnaAdapter, state_change_callback: StateChangeCallback) -> None:
         self.adapter = adapter
         self.dlna = adapter.dlna
         self.state: TransportState | None = None

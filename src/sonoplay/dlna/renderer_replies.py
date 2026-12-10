@@ -133,7 +133,8 @@ class TransportChangeEvent:
     elapsed_ms: int | None
 
     @classmethod
-    def from_notify(cls, notify: XmlElement) -> Self | None:
+    def from_notify(cls, body: bytes) -> Self | None:
+        notify = parse_xml(body)
         instance = next(
             (
                 found

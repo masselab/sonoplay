@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
@@ -15,5 +17,5 @@ def on_device_disconnected(listener: DisconnectListener) -> None:
     _disconnect_listeners.append(listener)
 
 
-async def announce_device_disconnected(device: "DlnaDevice | VirtualDlnaDevice") -> None:
+async def announce_device_disconnected(device: DlnaDevice | VirtualDlnaDevice) -> None:
     await asyncio.gather(*(listener(device) for listener in _disconnect_listeners))

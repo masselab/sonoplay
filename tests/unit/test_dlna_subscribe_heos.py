@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from typing import Self
 from unittest.mock import patch
 
 import aiohttp
@@ -20,7 +21,7 @@ class _FakeResponse:
         self.ok = 200 <= status < 300
         self.headers: dict[str, str] = headers or {}
 
-    async def __aenter__(self) -> "_FakeResponse":
+    async def __aenter__(self) -> Self:
         return self
 
     async def __aexit__(

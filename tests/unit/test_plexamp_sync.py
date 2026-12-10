@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Self
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
@@ -81,7 +82,7 @@ class _FakePostContext:
         self._error = error
         self.status = 200
 
-    async def __aenter__(self) -> "_FakePostContext":
+    async def __aenter__(self) -> Self:
         if self._error is not None:
             raise self._error
         return self

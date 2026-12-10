@@ -1,3 +1,5 @@
+from typing import Self
+
 from dlna_factories import make_dlna_device
 import pytest
 
@@ -12,7 +14,7 @@ from sonoplay.dlna.renderer_replies import (
     volume_from_soap,
 )
 from sonoplay.dlna.transport_state import TransportState, parse_transport_state
-from sonoplay.dlna.xml import UPNP_AVT_SERVICE_TYPE, parse_xml
+from sonoplay.dlna.xml import UPNP_AVT_SERVICE_TYPE
 
 
 def test_position_reply_parses_times_to_ms_and_uri() -> None:
@@ -90,7 +92,7 @@ LAST_CHANGE = _last_change(_variable("TransportState", "PAUSED_PLAYBACK"))
 
 
 def test_notify_finds_last_change_among_other_properties() -> None:
-    event = TransportChangeEvent.from_notify(parse_xml(_notify("<Volume>10</Volume>", LAST_CHANGE)))
+    event = TransportChangeEvent.from_notify(_notify("<Volume>10</Volume>", LAST_CHANGE))
 
     assert event == TransportChangeEvent(state=TransportState.PAUSED_PLAYBACK, uri=None, elapsed_ms=None)
 
@@ -102,7 +104,7 @@ def test_notify_parses_state_uri_and_position() -> None:
         _variable("RelativeTimePosition", "0:02:03"),
     )
 
-    event = TransportChangeEvent.from_notify(parse_xml(_notify(last_change)))
+    event = TransportChangeEvent.from_notify(_notify(last_change))
 
     assert event == TransportChangeEvent(
         state=TransportState.PLAYING, uri=TrackUri("http://pms/a.flac"), elapsed_ms=123000
@@ -116,7 +118,7 @@ def test_notify_with_empty_uri_and_unknown_state_keeps_only_the_position() -> No
         _variable("RelativeTimePosition", "NOT_IMPLEMENTED"),
     )
 
-    event = TransportChangeEvent.from_notify(parse_xml(_notify(last_change)))
+    event = TransportChangeEvent.from_notify(_notify(last_change))
 
     assert event == TransportChangeEvent(state=None, uri=None, elapsed_ms=0)
 
@@ -124,11 +126,11 @@ def test_notify_with_empty_uri_and_unknown_state_keeps_only_the_position() -> No
 def test_notify_without_any_transport_variable_is_ignored() -> None:
     last_change = _last_change(_variable("TransportState", "X_VENDOR_BUFFERING"), _variable("AVTransportURI", ""))
 
-    assert TransportChangeEvent.from_notify(parse_xml(_notify(last_change))) is None
+    assert TransportChangeEvent.from_notify(_notify(last_change)) is None
 
 
 def test_notify_without_last_change_is_ignored() -> None:
-    assert TransportChangeEvent.from_notify(parse_xml(_notify("<Volume>10</Volume>"))) is None
+    assert TransportChangeEvent.from_notify(_notify("<Volume>10</Volume>")) is None
 
 
 class _SoapReply:
@@ -140,7 +142,7 @@ class _SoapReply:
     async def text(self) -> str:
         return self._xml
 
-    async def __aenter__(self) -> "_SoapReply":
+    async def __aenter__(self) -> Self:
         return self
 
     async def __aexit__(self, *exc_info: object) -> None:

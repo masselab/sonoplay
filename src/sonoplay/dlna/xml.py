@@ -120,3 +120,7 @@ def parse_timedelta(value: XmlValue) -> timedelta:
     except ValueError:
         return timedelta(0)
     return timedelta(hours=t.hour, minutes=t.minute, seconds=t.second)
+
+
+def parse_duration_ms(value: XmlValue) -> int:
+    return int(parse_timedelta(value).total_seconds() * 1000)

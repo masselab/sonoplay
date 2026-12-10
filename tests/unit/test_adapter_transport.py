@@ -3,8 +3,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import sonoplay.dlna.quirks
 from sonoplay.dlna.transport_state import TransportState
+import sonoplay.plex.adapters
 from sonoplay.plex.adapters import PlexDlnaAdapter, TransportStateOverride
 from sonoplay.plex.state_change import FieldChange, StateChange
 
@@ -18,7 +18,7 @@ def _skip_post_operation_and_auto_next_checks(change: StateChange) -> bool:
 
 @pytest.fixture
 def loading_adapter(monkeypatch: pytest.MonkeyPatch, uninitialized_adapter: PlexDlnaAdapter) -> PlexDlnaAdapter:
-    monkeypatch.setattr(sonoplay.dlna.quirks, "get_device_quirks", lambda device: {"ignore_premature_stopped": True})
+    monkeypatch.setattr(sonoplay.plex.adapters, "get_device_quirks", lambda device: {"ignore_premature_stopped": True})
     adapter = uninitialized_adapter
     adapter.dlna = MagicMock()
     adapter.dlna.name = "renderer"

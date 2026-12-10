@@ -7,7 +7,7 @@ import time
 from typing import override
 
 from sonoplay.core.host_ip import host_ip_source
-from sonoplay.core.ids import HostIp
+from sonoplay.core.ids import HostIp, LocationUrl, parse_location_url
 from sonoplay.core.net import DatagramTransportLike
 from sonoplay.core.tasks import spawn
 from sonoplay.settings import settings
@@ -47,7 +47,6 @@ class SsdpDiscoveryProtocol(asyncio.DatagramProtocol):
     def __init__(self, discover: "DlnaDiscover") -> None:
         self._discover = discover
         self.transport: DatagramTransportLike | None = None
-        self._discover.protocol = self
         self.is_connected: bool = False
 
     @override
@@ -76,8 +75,12 @@ class SsdpDiscoveryProtocol(asyncio.DatagramProtocol):
             return
         headers = (line.partition(":") for line in header_lines)
         device = {name.strip().lower(): value.strip() for name, separator, value in headers if separator}
-        location = device.get("location")
-        if not location:
+        raw_location = device.get("location")
+        if not raw_location:
+            return
+        location = parse_location_url(raw_location)
+        if location is None:
+            logger.debug("SSDP announcement from %s has an unusable LOCATION %r", addr, raw_location)
             return
         spawn(self._discover.on_new_device(location), name=f"ssdp device {location}")
 
@@ -116,12 +119,10 @@ def get_protocol(discover: "DlnaDiscover") -> Callable[[], SsdpDiscoveryProtocol
 
 
 class DlnaDiscover:
-    def __init__(self, new_device_callback: Callable[[str], Awaitable[None]]) -> None:
+    def __init__(self, new_device_callback: Callable[[LocationUrl], Awaitable[None]]) -> None:
         self.new_device_callback = new_device_callback
-        self.protocol: SsdpDiscoveryProtocol | None = None
-        self.socket: socket.socket | None = None
-        self._pending_locations: set[str] = set()
-        self._recently_seen_locations: dict[str, float] = {}
+        self._pending_locations: set[LocationUrl] = set()
+        self._recently_seen_locations: dict[LocationUrl, float] = {}
 
     def _cleanup_recently_seen(self) -> None:
         now = time.time()
@@ -129,8 +130,8 @@ class DlnaDiscover:
             loc: ts for loc, ts in self._recently_seen_locations.items() if (now - ts) < RECENTLY_SEEN_THROTTLE_SECS * 2
         }
 
-    async def on_new_device(self, location_url: str | None) -> None:
-        if not location_url or location_url in self._pending_locations:
+    async def on_new_device(self, location_url: LocationUrl) -> None:
+        if location_url in self._pending_locations:
             return
         now = time.time()
         last_seen = self._recently_seen_locations.get(location_url)
@@ -147,18 +148,19 @@ class DlnaDiscover:
         finally:
             self._pending_locations.discard(location_url)
 
-    def init_socket(self) -> None:
-        self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    def init_socket(self) -> socket.socket:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
         try:
-            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         except Exception as e:
             logger.warning("socket reuse failed: %s", e)
 
-        self.socket.bind(("", SSDP_BROADCAST_PORT + 10))
-        self.socket.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 4)
+        sock.bind(("", SSDP_BROADCAST_PORT + 10))
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 4)
 
-        _join_on_interface(self.socket, host_ip_source.multicast_interface())
-        self.socket.setblocking(False)
+        _join_on_interface(sock, host_ip_source.multicast_interface())
+        sock.setblocking(False)
+        return sock
 
     async def _location_url_retry_loop(self) -> None:
         while True:
@@ -170,11 +172,8 @@ class DlnaDiscover:
                 logger.warning("location_url retry failed: %s", e)
             await asyncio.sleep(30)
 
-    async def discover(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
+    async def discover(self) -> None:
         if settings.location_url:
             spawn(self._location_url_retry_loop(), name="location_url_retry")
             return
-        self.init_socket()
-        if loop is None:
-            loop = asyncio.get_running_loop()
-        await loop.create_datagram_endpoint(get_protocol(self), sock=self.socket)
+        await asyncio.get_running_loop().create_datagram_endpoint(get_protocol(self), sock=self.init_socket())

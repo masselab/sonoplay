@@ -76,11 +76,11 @@ CONTROL_TIMEOUT_MAX_SECONDS = 60.0
 _quirks_cache: dict[str, DeviceQuirksDict] = {}
 
 
-def _matches_case_insensitive_regex(pattern: str, value: str | None) -> bool:
-    return isinstance(value, str) and re.search(pattern, value, re.IGNORECASE) is not None
+def _matches_case_insensitive_regex(pattern: str, value: str) -> bool:
+    return re.search(pattern, value, re.IGNORECASE) is not None
 
 
-def _get_builtin_quirks(manufacturer: str | None, model: str | None) -> DeviceQuirksInput:
+def _get_builtin_quirks(manufacturer: str, model: str) -> DeviceQuirksInput:
     quirks: DeviceQuirksInput = {}
     for (mfr_pattern, model_pattern), device_quirks in KNOWN_DEVICE_QUIRKS_BY_MANUFACTURER_AND_MODEL_REGEX.items():
         manufacturer_matches = _matches_case_insensitive_regex(mfr_pattern, manufacturer)

@@ -2,11 +2,13 @@ from collections.abc import Iterator
 from unittest.mock import patch
 
 import aiohttp
+from dlna_factories import make_dlna_device, make_endpoint
 import pytest
 
 from sonoplay.core import http
-from sonoplay.dlna.dlna_device import UPNP_AVT_SERVICE_TYPE, DlnaDevice, DlnaDeviceService
+from sonoplay.dlna.dlna_device import DlnaDevice, DlnaDeviceService
 from sonoplay.dlna.quirks import _quirks_cache
+from sonoplay.dlna.xml import UPNP_AVT_SERVICE_TYPE
 from sonoplay.settings import settings
 
 HEOS_SUBSCRIPTION_TIMEOUT_HEADER = "Second-540"
@@ -84,23 +86,22 @@ def _install_fake_http(monkeypatch: pytest.MonkeyPatch, responses: list[_FakeRes
 
 
 def _make_heos_device(uuid: str) -> tuple[DlnaDevice, DlnaDeviceService]:
-    device = DlnaDevice("http://192.168.1.50:60006/upnp/desc/aios_device/aios_device.xml")
-    device.uuid = uuid
-    device.name = "Denon Home 150"
-    device.manufacturer = "Denon"
-    device.model = "Denon Home 150"
-    device.info = {}
-    service = DlnaDeviceService(
-        {
-            "serviceType": UPNP_AVT_SERVICE_TYPE,
-            "controlURL": "/upnp/control/AiosServicesDMR",
-            "eventSubURL": "/upnp/event/AiosServicesDMR",
-            "SCPDURL": "/upnp/scpd/AiosServicesDMR.xml",
-        },
-        device,
+    location = "http://192.168.1.50:60006/upnp/desc/aios_device/aios_device.xml"
+    device = make_dlna_device(
+        location,
+        udn=uuid,
+        name="Denon Home 150",
+        manufacturer="Denon",
+        model="Denon Home 150",
+        av_transport=make_endpoint(
+            UPNP_AVT_SERVICE_TYPE,
+            location,
+            "/upnp/control/AiosServicesDMR",
+            "/upnp/event/AiosServicesDMR",
+            "/upnp/scpd/AiosServicesDMR.xml",
+        ),
     )
-    device.services[UPNP_AVT_SERVICE_TYPE] = service
-    return device, service
+    return device, device.av_transport
 
 
 @pytest.mark.asyncio

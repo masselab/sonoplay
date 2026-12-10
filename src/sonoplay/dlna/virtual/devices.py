@@ -13,6 +13,7 @@ from sonoplay.dlna.transport_state import TransportState
 from sonoplay.dlna.virtual.store import (
     CapabilitySnapshotDict,
     MemberCapabilityDict,
+    MemberSnapshotDict,
     VirtualDeviceDefinition,
     capability_signature,
     member_snapshot,
@@ -119,24 +120,23 @@ class VirtualDlnaDevice:
         self.ip = metadata.get("ip", "virtual")
         self.services = metadata.get("services", [])
 
-    async def wait_for_can_play(self, client: aiohttp.ClientSession | None = None, max_wait: float = 5.0) -> bool:
+    async def wait_for_can_play(self, max_wait: float = 5.0) -> bool:
         await asyncio.sleep(PLAY_DELAY_WITHOUT_CAN_PLAY_POLLING_SECONDS)
         return True
 
-    async def _resolve_members(self) -> tuple[list["DlnaDevice"], list[str]]:
+    def _resolve_members(self) -> tuple[list["DlnaDevice"], list[str]]:
         resolved: list[DlnaDevice] = []
         member_order = {uuid: idx for idx, uuid in enumerate(self.member_uuids)}
 
         for device in physical_devices:
             if device.uuid in member_order:
-                await device.get_data()
                 resolved.append(device)
         resolved.sort(key=lambda d: member_order.get(d.uuid, 0))
         resolved_uuids = {d.uuid for d in resolved}
         return resolved, [uuid for uuid in self.member_uuids if uuid not in resolved_uuids]
 
     async def _active_members(self) -> list["DlnaDevice"]:
-        resolved, _ = await self._resolve_members()
+        resolved, _ = self._resolve_members()
         return self._filter_active_devices(resolved)
 
     async def _take_control_of(self, devices: Iterable["DlnaDevice"]) -> list["PlexDlnaAdapter"]:
@@ -189,7 +189,7 @@ class VirtualDlnaDevice:
         method_name: str,
         call: Callable[["DlnaDevice"], Awaitable[None]],
     ) -> None:
-        resolved, _ = await self._resolve_members()
+        resolved, _ = self._resolve_members()
         if not resolved:
             raise RuntimeError("Virtual device has no available members online")
         active_devices = self._members_for(method_name, resolved)
@@ -240,7 +240,7 @@ class VirtualDlnaDevice:
         self,
         call: Callable[["DlnaDevice"], Awaitable[T | None]],
     ) -> T | None:
-        resolved, _ = await self._resolve_members()
+        resolved, _ = self._resolve_members()
         async for _, reply in _member_replies(resolved, call):
             return reply
         return None
@@ -248,10 +248,8 @@ class VirtualDlnaDevice:
     async def handle_member_stop_request(self, adapter: "PlexDlnaAdapter") -> None:
         logger.debug("virtual group %s: ignoring stop request routed from member %s", self.name, adapter.dlna.name)
 
-    async def set_av_transport_uri(
-        self, uri: TrackUri, metadata: str, client: aiohttp.ClientSession | None = None
-    ) -> None:
-        resolved, _ = await self._resolve_members()
+    async def set_av_transport_uri(self, uri: TrackUri, metadata: str) -> None:
+        resolved, _ = self._resolve_members()
         member_adapters = await self._take_control_of(resolved)
         await self._stop_solo_playback_so_group_start_owns_transport_state(resolved, member_adapters)
 
@@ -260,7 +258,7 @@ class VirtualDlnaDevice:
             self._active_target_uri = uri
             await self._fan_out(
                 "SetAVTransportURI",
-                lambda device: device.set_av_transport_uri(uri, metadata, client=client),
+                lambda device: device.set_av_transport_uri(uri, metadata),
             )
         except Exception:
             self._group_session_active = False
@@ -297,35 +295,32 @@ class VirtualDlnaDevice:
                 )
             await asyncio.sleep(SOLO_STOP_SETTLE_SECONDS)
 
-    async def play(self, client: aiohttp.ClientSession | None = None) -> None:
+    async def play(self) -> None:
         self._group_session_active = True
-        await self._fan_out("Play", lambda device: device.play(client=client))
+        await self._fan_out("Play", lambda device: device.play())
 
-    async def stop(self, client: aiohttp.ClientSession | None = None) -> None:
+    async def stop(self) -> None:
         self._group_session_active = False
         self._active_target_uri = None
         try:
-            await self._fan_out("Stop", lambda device: device.stop(client=client))
+            await self._fan_out("Stop", lambda device: device.stop())
         finally:
             self._release_all_control()
 
-    async def pause(self, client: aiohttp.ClientSession | None = None) -> None:
-        await self._fan_out("Pause", lambda device: device.pause(client=client))
+    async def pause(self) -> None:
+        await self._fan_out("Pause", lambda device: device.pause())
 
-    async def seek(self, target: str, client: aiohttp.ClientSession | None = None) -> None:
-        await self._fan_out("Seek", lambda device: device.seek(target, client=client))
+    async def seek(self, target: str) -> None:
+        await self._fan_out("Seek", lambda device: device.seek(target))
 
-    async def set_volume(self, volume: int, client: aiohttp.ClientSession | None = None) -> None:
+    async def set_volume(self, volume: int) -> None:
         active_devices = await self._active_members()
         if not active_devices:
             logger.info("virtual group %s: no active members available for SetVolume; skipping command", self.name)
             return
         await self._take_control_of(active_devices)
         results = await asyncio.gather(
-            *(
-                device.set_volume(self._device_volume_for_group_volume(device, volume), client=client)
-                for device in active_devices
-            ),
+            *(device.set_volume(self._device_volume_for_group_volume(device, volume)) for device in active_devices),
             return_exceptions=True,
         )
         for result in results:
@@ -472,8 +467,8 @@ class VirtualDlnaDevice:
         }
 
     async def member_details(self) -> list[MemberDetailDict]:
-        resolved, _ = await self._resolve_members()
-        resolved_map = {d.uuid: d for d in resolved}
+        resolved, _ = self._resolve_members()
+        resolved_map: dict[str, DlnaDevice] = {d.uuid: d for d in resolved}
         expected_uri = self._active_target_uri if self._group_session_active else None
         return [
             await self._resolved_member_detail(device, expected_uri)
@@ -539,7 +534,7 @@ class VirtualDlnaDevice:
         }
 
     async def summary(self) -> VirtualDeviceSummaryDict:
-        resolved, missing = await self._resolve_members()
+        resolved, missing = self._resolve_members()
         details = await self.member_details()
 
         virtual_adapter = await adapter_by_device(self)
@@ -593,8 +588,8 @@ class VirtualDlnaDevice:
         return "degraded", "lamp-playing", "Degraded"
 
     async def refresh_member_snapshot(self) -> None:
-        resolved, _ = await self._resolve_members()
-        snapshot = {device.uuid: member_snapshot(device) for device in resolved}
+        resolved, _ = self._resolve_members()
+        snapshot: dict[str, MemberSnapshotDict] = {device.uuid: member_snapshot(device) for device in resolved}
         self._metadata.setdefault("members_snapshot", {}).update(snapshot)
         self.definition.metadata = self._metadata
 

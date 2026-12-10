@@ -1,6 +1,8 @@
 from unittest.mock import MagicMock
 import xml.etree.ElementTree as ET
 
+from dlna_factories import make_endpoint, make_service_spec
+
 from sonoplay.dlna.didl import build_didl_lite_metadata, mime_type_for_container
 from sonoplay.dlna.dlna_device import DlnaDeviceService
 
@@ -113,16 +115,16 @@ def test_soap_payload_escapes_current_uri_metadata_so_didl_with_album_art_round_
         album_art_uri=art_url,
     )
 
-    device = MagicMock()
-    device.location_url = "http://192.168.1.99:1400/xml/device_description.xml"
     service = DlnaDeviceService(
-        {
-            "serviceType": "urn:schemas-upnp-org:service:AVTransport:1",
-            "controlURL": "/MediaRenderer/AVTransport/Control",
-            "eventSubURL": "/MediaRenderer/AVTransport/Event",
-            "SCPDURL": "/xml/AVTransport1.xml",
-        },
-        device,
+        make_endpoint(
+            "urn:schemas-upnp-org:service:AVTransport:1",
+            "http://192.168.1.99:1400/xml/device_description.xml",
+            "/MediaRenderer/AVTransport/Control",
+            "/MediaRenderer/AVTransport/Event",
+            "/xml/AVTransport1.xml",
+        ),
+        make_service_spec("SetAVTransportURI"),
+        MagicMock(),
     )
     soap_payload = service.payload_from_template(
         "SetAVTransportURI",

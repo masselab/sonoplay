@@ -17,7 +17,13 @@ from sonoplay.plex.companion import MediaType, RepeatMode
 from sonoplay.plex.headers import timeline_poll_headers
 from sonoplay.plex.play_queue import PlayQueueKey, parse_play_queue_key
 from sonoplay.plex.server import PlexProtocol, TcpPort
-from sonoplay.plex.subscribe import TIMELINE_STOPPED, format_timeline_state, sub_man, with_command_id
+from sonoplay.plex.subscribe import (
+    TIMELINE_STOPPED,
+    SubscriberEndpoint,
+    format_timeline_state,
+    sub_man,
+    with_command_id,
+)
 from sonoplay.settings import settings
 from sonoplay.web.responses import XML_OK, device_response, target_response
 from sonoplay.web.validation import (
@@ -193,8 +199,8 @@ async def set_parameters(
     adapter = await adapter_by_device(device)
     if shuffle is not None:
         adapter.shuffle = shuffle
-    if repeat is not None and adapter.queue is not None:
-        adapter.queue.repeat = repeat
+    if repeat is not None:
+        adapter.set_repeat(repeat)
     if volume is not None:
         await adapter.set_volume(volume)
     return device_response("", device)
@@ -265,7 +271,8 @@ async def subscribe(
     host: ClientHost,
     protocol: PlexProtocol = PlexProtocol.HTTP,
 ) -> Response:
-    await sub_man.add_subscriber(target, client, host, port, protocol=protocol, command_id=command_id)
+    endpoint = SubscriberEndpoint(protocol=protocol, host=host, port=port)
+    await sub_man.add_subscriber(target, client, endpoint, command_id=command_id)
     return device_response(XML_OK, device)
 
 

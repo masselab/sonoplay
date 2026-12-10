@@ -31,12 +31,8 @@ def mime_type_for_container(container: str) -> str:
     return CONTAINER_MIME_TYPES.get(container.strip().lower(), DEFAULT_AUDIO_MIME_TYPE)
 
 
-def _format_upnp_res_duration_h_mm_ss_mmm(duration_ms: int | str | None) -> str | None:
+def _format_upnp_res_duration_h_mm_ss_mmm(duration_ms: int) -> str | None:
     if not duration_ms:
-        return None
-    try:
-        duration_ms = int(duration_ms)
-    except (TypeError, ValueError):
         return None
     total_seconds, millis = divmod(duration_ms, 1000)
     hours, remainder = divmod(total_seconds, 3600)
@@ -54,7 +50,7 @@ def build_didl_lite_metadata(
     artist: str | None,
     album: str | None,
     album_art_uri: str | None,
-    duration_ms: int | str | None,
+    duration_ms: int,
 ) -> str:
     def esc(value: str | int | None) -> str:
         return xml_escape(str(value)) if value else ""

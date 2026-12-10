@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from dataclasses import dataclass
 from enum import StrEnum
 import logging
 from typing import Annotated
@@ -121,16 +122,20 @@ class VirtualDeviceSummary(BaseModel):
         return None if self.link_pin is None else self.link_pin.id
 
 
+@dataclass(frozen=True)
+class GroupSession:
+    target_uri: TrackUri | None
+
+
 class VirtualDlnaDevice:
     def __init__(self, definition: VirtualDeviceDefinition):
         self.update_definition(definition)
         self.volume_min = GROUP_VOLUME_MIN
         self.volume_max = GROUP_VOLUME_MAX
         self.volume_step = 1
-        self._group_session_active = False
+        self._session: GroupSession | None = None
         self._attached_adapters: dict[DeviceId, PlexDlnaAdapter] = {}
         self._suspended_member_uuids: set[DeviceId] = set()
-        self._active_target_uri: TrackUri | None = None
 
     def __repr__(self) -> str:
         return f"VirtualDlnaDevice(name={self.name!r}, members={len(self.member_uuids)})"
@@ -152,6 +157,9 @@ class VirtualDlnaDevice:
         self.ip = definition.metadata.ip
         self.services = definition.metadata.services
 
+    def stop_subscribe(self) -> None:
+        pass
+
     async def wait_for_can_play(self, max_wait: float = 5.0) -> bool:
         await asyncio.sleep(PLAY_DELAY_WITHOUT_CAN_PLAY_POLLING_SECONDS)
         return True
@@ -163,7 +171,7 @@ class VirtualDlnaDevice:
         for device in physical_devices:
             if device.uuid in member_order:
                 resolved.append(device)
-        resolved.sort(key=lambda d: member_order.get(d.uuid, 0))
+        resolved.sort(key=lambda d: member_order[d.uuid])
         resolved_uuids = {d.uuid for d in resolved}
         return resolved, tuple(uuid for uuid in self.member_uuids if uuid not in resolved_uuids)
 
@@ -286,15 +294,13 @@ class VirtualDlnaDevice:
         await self._stop_solo_playback_so_group_start_owns_transport_state(resolved, member_adapters)
 
         try:
-            self._group_session_active = True
-            self._active_target_uri = uri
+            self._session = GroupSession(target_uri=uri)
             await self._fan_out(
                 "SetAVTransportURI",
                 lambda device: device.set_av_transport_uri(uri, metadata),
             )
         except Exception:
-            self._group_session_active = False
-            self._active_target_uri = None
+            self._session = None
             self._release_all_control()
             raise
 
@@ -326,12 +332,12 @@ class VirtualDlnaDevice:
             await asyncio.sleep(SOLO_STOP_SETTLE_SECONDS)
 
     async def play(self) -> None:
-        self._group_session_active = True
+        if self._session is None:
+            self._session = GroupSession(target_uri=None)
         await self._fan_out("Play", lambda device: device.play())
 
     async def stop(self) -> None:
-        self._group_session_active = False
-        self._active_target_uri = None
+        self._session = None
         try:
             await self._fan_out("Stop", lambda device: device.stop())
         finally:
@@ -369,7 +375,7 @@ class VirtualDlnaDevice:
             return map_device_to_group_volume(device_volume, caps.volume_min, caps.volume_max)
         return map_device_to_group_volume(device_volume, device.volume_min, device.volume_max)
 
-    async def get_volume(self, client: aiohttp.ClientSession | None = None) -> int | None:
+    async def get_volume(self, client: aiohttp.ClientSession | None = None) -> int:
         volumes = [
             self._group_volume_for_device_volume(device, device_volume)
             async for device, device_volume in _member_replies(
@@ -378,7 +384,7 @@ class VirtualDlnaDevice:
         ]
         return sum(volumes) // len(volumes) if volumes else 0
 
-    async def get_mute(self, client: aiohttp.ClientSession | None = None) -> bool | None:
+    async def get_mute(self, client: aiohttp.ClientSession | None = None) -> bool:
         async for _, muted in _member_replies(
             await self._active_members(), lambda device: device.get_mute(client=client)
         ):
@@ -386,37 +392,38 @@ class VirtualDlnaDevice:
                 return True
         return False
 
-    @property
-    def _must_hide_members_solo_playback_from_group_stats(self) -> bool:
-        return not self._group_session_active
-
-    async def get_transport_info(self, client: aiohttp.ClientSession | None = None) -> TransportInfo | None:
-        if self._must_hide_members_solo_playback_from_group_stats:
+    async def get_transport_info(self, client: aiohttp.ClientSession | None = None) -> TransportInfo:
+        session = self._session
+        if session is None:
             return TransportInfo(state=TransportState.STOPPED)
 
         adapter = await adapter_by_device(self)
-        override_before_polling_members = adapter.transport_operation().override
-        expected_uri = self._active_target_uri
+        transitioning_before_polling_members = adapter.transitioning_to is not None
+        expected_uri = session.target_uri
         info = await self._aggregate_first(lambda device: device.get_transport_info(client=client))
         state_val = info.state if info is not None else None
 
         member_state = await self._summarize_member_state(expected_uri)
         state_val = self._prioritize_state(state_val, member_state)
 
-        operation = adapter.transport_operation()
-        playing_once_confirmed = TransportState.PLAYING if operation.state_confirmed else TransportState.TRANSITIONING
+        operation = adapter.active_operation
+        state_confirmed = operation is not None and operation.state_confirmed
+        playing_once_confirmed = TransportState.PLAYING if state_confirmed else TransportState.TRANSITIONING
 
-        if override_before_polling_members:
-            state_val = self._prioritize_state(state_val, override_before_polling_members.state)
+        if transitioning_before_polling_members:
+            state_val = self._prioritize_state(state_val, TransportState.TRANSITIONING)
 
         if state_val is None:
             state_val = playing_once_confirmed if expected_uri is not None else TransportState.STOPPED
 
-        if state_val == TransportState.STOPPED and expected_uri is not None and operation.in_progress:
+        if operation is None:
+            return TransportInfo(state=state_val)
+
+        if state_val == TransportState.STOPPED and expected_uri is not None:
             state_val = playing_once_confirmed
 
         if operation.target_paused:
-            state_val = TransportState.PAUSED_PLAYBACK if operation.state_confirmed else TransportState.TRANSITIONING
+            state_val = TransportState.PAUSED_PLAYBACK if state_confirmed else TransportState.TRANSITIONING
 
         return TransportInfo(state=state_val)
 
@@ -433,18 +440,19 @@ class VirtualDlnaDevice:
     def _least_settled_member_state(states: list[TransportState]) -> TransportState:
         return next((state for state in _LEAST_SETTLED_FIRST if state in states), states[0])
 
-    async def get_position_info(self, client: aiohttp.ClientSession | None = None) -> PositionInfo | None:
-        if self._must_hide_members_solo_playback_from_group_stats:
+    async def get_position_info(self, client: aiohttp.ClientSession | None = None) -> PositionInfo:
+        session = self._session
+        if session is None:
             return PositionInfo(track_uri=None, elapsed_ms=0, track_duration_ms=0)
 
         adapter = await adapter_by_device(self)
-        override_state = adapter.transport_operation().override
-        current_uri = override_state.current_uri if override_state else self._active_target_uri
+        transitioning_to = adapter.transitioning_to
+        current_uri = session.target_uri if transitioning_to is None else transitioning_to
         track = adapter.current_track_info
-        track_duration_ms = track.duration if track and track.duration else 0
+        track_duration_ms = 0 if track is None else track.duration
 
         info = None
-        if not override_state:
+        if transitioning_to is None:
             info = await self._aggregate_first(lambda device: device.get_position_info(client=client))
         if info is None:
             return PositionInfo(track_uri=current_uri, elapsed_ms=0, track_duration_ms=track_duration_ms)
@@ -492,7 +500,7 @@ class VirtualDlnaDevice:
     async def member_details(self) -> list[MemberDetail]:
         resolved, _ = self._resolve_members()
         resolved_map: dict[DeviceId, DlnaDevice] = {d.uuid: d for d in resolved}
-        expected_uri = self._active_target_uri if self._group_session_active else None
+        expected_uri = None if self._session is None else self._session.target_uri
         return [
             await self._resolved_member_detail(device, expected_uri)
             if (device := resolved_map.get(member_uuid)) is not None
@@ -526,7 +534,7 @@ class VirtualDlnaDevice:
                 return DeviceStatus.PLAYING
             case TransportState.PAUSED_PLAYBACK:
                 return DeviceStatus.PAUSED
-            case TransportState.TRANSITIONING if self._group_session_active or on_group_uri:
+            case TransportState.TRANSITIONING if self._session is not None or on_group_uri:
                 return DeviceStatus.PLAYING
             case TransportState.STOPPED if on_group_uri and has_elapsed:
                 return DeviceStatus.PLAYING
@@ -535,7 +543,7 @@ class VirtualDlnaDevice:
             case _:
                 status = reported_status
         idle_member_of_active_group = (
-            status in {DeviceStatus.ONLINE, DeviceStatus.OFFLINE} and self._group_session_active
+            status in {DeviceStatus.ONLINE, DeviceStatus.OFFLINE} and self._session is not None
         )
         if idle_member_of_active_group and (on_group_uri or (adapter.is_controlled_by_virtual_device and has_elapsed)):
             return DeviceStatus.PLAYING

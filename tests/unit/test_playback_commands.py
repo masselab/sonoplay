@@ -4,11 +4,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from sonoplay.core.ids import PlexKey, PlexToken
+from sonoplay.core.ids import PlexKey, PlexToken, TrackUri
 from sonoplay.dlna.transport_state import TransportState
-from sonoplay.plex.adapters import PlexDlnaAdapter
+from sonoplay.plex.adapters import ActiveOperation, PlexDlnaAdapter
 from sonoplay.settings import Settings
 from sonoplay.settings.datastore import JSONDataStore
+
+
+def loading_operation() -> ActiveOperation:
+    return ActiveOperation(4, TrackUri("http://pms/a.flac"), target_paused=False, track_was_transcoded=False)
 
 
 @pytest.fixture
@@ -19,16 +23,15 @@ def adapter(uninitialized_adapter: PlexDlnaAdapter) -> PlexDlnaAdapter:
     uninitialized_adapter.seek = AsyncMock()
     uninitialized_adapter.next = AsyncMock()
     uninitialized_adapter.play_selected_queue_item = AsyncMock()
-    uninitialized_adapter._active_operation_id = 0
-    uninitialized_adapter._active_operation_target_paused = False
-    uninitialized_adapter._pause_once_loaded = False
+    uninitialized_adapter._operation = None
+    uninitialized_adapter._next = AsyncMock()
     return uninitialized_adapter
 
 
 async def test_prev_early_in_a_track_goes_to_the_previous_track(adapter: PlexDlnaAdapter) -> None:
     await adapter.prev()
 
-    adapter.next.assert_awaited_once_with(revert=True)
+    adapter._next.assert_awaited_once_with(adapter.queue, revert=True)
 
 
 async def test_prev_on_the_first_track_restarts_it_instead_of_stopping(adapter: PlexDlnaAdapter) -> None:
@@ -37,37 +40,36 @@ async def test_prev_on_the_first_track_restarts_it_instead_of_stopping(adapter: 
     await adapter.prev()
 
     adapter.seek.assert_awaited_once_with(0)
-    adapter.next.assert_not_awaited()
+    adapter._next.assert_not_awaited()
 
 
 async def test_pause_while_a_track_loads_is_sent_once_it_plays(adapter: PlexDlnaAdapter) -> None:
     adapter.state.state = TransportState.TRANSITIONING
-    adapter._active_operation_id = 4
+    adapter._operation = loading_operation()
 
     await adapter.pause()
 
     adapter.dlna.pause.assert_not_awaited()
-    assert adapter._pause_once_loaded
-    assert adapter._active_operation_target_paused
+    assert adapter._operation.target_paused
 
 
 async def test_pause_while_loading_waits_for_the_load_even_if_the_poll_reports_playing(
     adapter: PlexDlnaAdapter,
 ) -> None:
     adapter.state.state = TransportState.PLAYING
-    adapter._active_operation_id = 4
+    adapter._operation = loading_operation()
 
     await adapter.pause()
 
     adapter.dlna.pause.assert_not_awaited()
-    assert adapter._pause_once_loaded
+    assert adapter._operation.target_paused
 
 
 async def test_pause_while_idle_and_playing_pauses_the_renderer_now(adapter: PlexDlnaAdapter) -> None:
     await adapter.pause()
 
     adapter.dlna.pause.assert_awaited_once()
-    assert not adapter._pause_once_loaded
+    assert adapter._operation is None
 
 
 async def test_skip_to_a_track_outside_the_loaded_queue_keeps_playing_the_current_one(
@@ -91,7 +93,7 @@ async def test_a_queue_being_loaded_keeps_the_previous_queue_until_it_arrives(ad
         return new_queue
 
     adapter.plex_lib = MagicMock()
-    adapter._virtual_controller_ref = None
+    adapter._virtual_controller = None
     with patch("sonoplay.plex.adapters.PlayQueue.load", side_effect=load):
         await adapter.play_media(MagicMock(), MagicMock())
 
@@ -102,7 +104,7 @@ async def test_a_queue_being_loaded_keeps_the_previous_queue_until_it_arrives(ad
 
 async def test_a_failed_queue_load_leaves_no_queue(adapter: PlexDlnaAdapter) -> None:
     adapter.plex_lib = MagicMock()
-    adapter._virtual_controller_ref = None
+    adapter._virtual_controller = None
     with (
         patch("sonoplay.plex.adapters.PlayQueue.load", AsyncMock(side_effect=OSError("unreachable"))),
         pytest.raises(OSError),

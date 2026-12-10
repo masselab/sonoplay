@@ -74,6 +74,67 @@ def test_stopped_timeline_gets_the_command_id() -> None:
     assert 'commandID="3"' in with_command_id(TIMELINE_STOPPED, 3)
 
 
+FULL_TRACK = PlexTrack.model_validate(
+    {
+        "key": "/library/metadata/7",
+        "ratingKey": "7",
+        "playQueueItemID": 11,
+        "duration": 215000,
+        "title": "T",
+        "grandparentTitle": "A & B",
+        "parentTitle": "Al",
+        "thumb": "/t",
+        "art": "/a",
+        "grandparentThumb": "/gt",
+        "parentThumb": "/pt",
+    }
+)
+BARE_TRACK = PlexTrack.model_validate({"key": "/library/metadata/8", "ratingKey": "8", "playQueueItemID": 12})
+CONTROLLABLE_MUSIC = (
+    '<MediaContainer commandID="{command_id}"><Timeline controllable="playPause,stop,volume,shuffle,repeat,'
+    'seekTo,skipPrevious,skipNext,stepBack,stepForward" type="music" '
+)
+OTHER_TIMELINES_STOPPED = (
+    '<Timeline type="video" state="stopped"/><Timeline type="photo" state="stopped"/></MediaContainer> '
+)
+
+
+def test_timeline_for_a_fully_described_track_is_byte_identical() -> None:
+    timeline = _timeline(track=FULL_TRACK, volume=40, muted=True, shuffle=True, state=PlexPlayState.PAUSED)
+
+    assert format_timeline_state(timeline) == (
+        CONTROLLABLE_MUSIC + 'state="paused" time="1500" volume="40" mute="1" shuffle="1" repeat="2" '
+        'duration="215000" key="/library/metadata/7" ratingKey="7" containerKey="/playQueues/1" playQueueID="1" '
+        'playQueueVersion="1" playQueueItemID="11" title="T" artist="A &amp; B" album="Al" thumb="/t" art="/a" '
+        'grandparentThumb="/gt" parentThumb="/pt" protocol="http" address="192.168.1.50" port="32400" '
+        'machineIdentifier="pms-1" itemType="music"/>' + OTHER_TIMELINES_STOPPED
+    )
+
+
+def test_timeline_for_a_bare_track_is_byte_identical() -> None:
+    assert format_timeline_state(_timeline(track=BARE_TRACK)) == (
+        CONTROLLABLE_MUSIC + 'state="playing" time="1500" mute="0" shuffle="0" repeat="2" duration="0" '
+        'key="/library/metadata/8" ratingKey="8" containerKey="/playQueues/1" playQueueID="1" playQueueVersion="1" '
+        'playQueueItemID="12" protocol="http" address="192.168.1.50" port="32400" machineIdentifier="pms-1" '
+        'itemType="music"/>' + OTHER_TIMELINES_STOPPED
+    )
+
+
+def test_pms_params_for_a_bare_track_report_a_zero_duration() -> None:
+    assert _timeline(track=BARE_TRACK).pms_params().as_query() == {
+        "X-Plex-Token": "secret-token",
+        "state": "playing",
+        "time": 1500,
+        "shuffle": 0,
+        "repeat": 2,
+        "duration": 0,
+        "key": "/library/metadata/8",
+        "ratingKey": "8",
+        "containerKey": "/playQueues/1",
+        "playQueueItemID": 12,
+    }
+
+
 async def test_pms_notify_sends_the_timeline_as_query_and_the_client_identity_as_headers() -> None:
     device = SimpleNamespace(uuid=DeviceId("RINCON_000E58123456"), name="Kitchen", model="Sonos One")
     adapter = MagicMock(queue=object(), no_notice=False, plex_state=PlexPlayState.PLAYING)

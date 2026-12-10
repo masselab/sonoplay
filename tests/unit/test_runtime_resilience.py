@@ -6,11 +6,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from dlna_factories import make_dlna_device
 import pytest
 
+from sonoplay.core.ids import TrackUri
 from sonoplay.core.tasks import cancel_background_tasks, spawn
 from sonoplay.dlna.dlna_device import DlnaDevice, devices
 from sonoplay.dlna.virtual.devices import VirtualDlnaDevice
 from sonoplay.dlna.virtual.store import MemberCapability, VirtualDeviceDefinition, VirtualDeviceMetadata, VolumeMeta
-from sonoplay.plex.adapters import PlexDlnaAdapter
+from sonoplay.plex.adapters import ActiveOperation, PlexDlnaAdapter
 from sonoplay.plex.dlna_state import DlnaState
 from sonoplay.plex.subscribe import SubscribeManager
 from sonoplay.settings.datastore import DeviceStats
@@ -90,7 +91,50 @@ async def test_paused_group_keeps_reporting_member_state() -> None:
     await group.play()
     await group.pause()
 
-    assert not group._must_hide_members_solo_playback_from_group_stats
+    assert group._session is not None
+
+
+GROUP_TARGET = TrackUri("http://pms/library/parts/7/file.flac")
+
+
+def _group_without_members() -> VirtualDlnaDevice:
+    group = _group(heterogeneous=False)
+    group._resolve_members = MagicMock(return_value=([], []))
+    group._take_control_of = AsyncMock(return_value=[])
+    group._release_all_control = MagicMock()
+    group._fan_out = AsyncMock(return_value=None)
+    return group
+
+
+async def test_play_after_set_uri_keeps_the_group_target() -> None:
+    group = _group_without_members()
+
+    await group.set_av_transport_uri(GROUP_TARGET, "")
+    await group.play()
+
+    assert group._session is not None
+    assert group._session.target_uri == GROUP_TARGET
+
+
+async def test_stop_ends_the_group_session() -> None:
+    group = _group_without_members()
+    await group.set_av_transport_uri(GROUP_TARGET, "")
+
+    await group.stop()
+
+    assert group._session is None
+    group._release_all_control.assert_called_once()
+
+
+async def test_a_rejected_set_uri_leaves_no_group_session() -> None:
+    group = _group_without_members()
+    group._fan_out = AsyncMock(side_effect=RuntimeError("rejected"))
+
+    with pytest.raises(RuntimeError):
+        await group.set_av_transport_uri(GROUP_TARGET, "")
+
+    assert group._session is None
+    group._release_all_control.assert_called_once()
 
 
 async def test_subscriber_added_during_device_lookup_does_not_kill_notify_loop() -> None:
@@ -175,8 +219,7 @@ async def test_group_reclaims_a_member_another_group_released() -> None:
     second = _group(heterogeneous=False)
     member = PlexDlnaAdapter.__new__(PlexDlnaAdapter)
     member.dlna = MagicMock(uuid="uuid:a")
-    member._virtual_controller_ref = None
-    member._controlled_by_virtual_device = False
+    member._virtual_controller = None
 
     first._ensure_control([member])
     second._ensure_control([member])
@@ -184,17 +227,17 @@ async def test_group_reclaims_a_member_another_group_released() -> None:
     first._ensure_control([member])
 
     assert member.virtual_controller() is first
-    assert member._controlled_by_virtual_device
+    assert member.is_controlled_by_virtual_device
 
 
 def test_closed_dlna_state_never_restarts_its_polling_thread() -> None:
     state = object.__new__(DlnaState)
     state._closed = True
-    state.looping_thread = None
+    state._runtime = None
 
     state.start_looping()
 
-    assert state.looping_thread is None
+    assert state._runtime is None
 
 
 async def test_skipping_a_rejected_track_releases_the_pending_transport_operation(
@@ -202,15 +245,15 @@ async def test_skipping_a_rejected_track_releases_the_pending_transport_operatio
 ) -> None:
     adapter = uninitialized_adapter
     adapter.dlna = MagicMock()
-    settle = asyncio.Event()
-    adapter._active_operation_event = settle
+    operation = ActiveOperation(1, TrackUri("http://pms/a.flac"), target_paused=False, track_was_transcoded=True)
+    adapter._operation = operation
     adapter._transport_cancel_requested = False
     adapter.next = AsyncMock()
 
     adapter._skip_track_rejected_after_transcode()
     await asyncio.sleep(0)
 
-    assert settle.is_set()
+    assert operation.settled.is_set()
     assert adapter._transport_cancel_requested
     adapter.next.assert_awaited_once()
 

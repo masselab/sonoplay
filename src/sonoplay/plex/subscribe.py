@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from html import escape as html_escape
 import logging
@@ -16,7 +17,7 @@ from sonoplay.dlna.virtual.registry import list_virtual_devices
 from sonoplay.plex.adapters import TimelineState, adapter_by_device, adapters
 from sonoplay.plex.headers import pms_header, subscriber_send_headers
 from sonoplay.plex.play_state import PlexPlayState
-from sonoplay.plex.server import PlexProtocol
+from sonoplay.plex.server import PlexProtocol, TcpPort
 from sonoplay.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -62,11 +63,26 @@ def format_timeline_state(state: TimelineState) -> str:
     )
 
 
+@dataclass(frozen=True)
+class SubscriberEndpoint:
+    protocol: PlexProtocol
+    host: str
+    port: TcpPort
+
+    @property
+    def timeline_url(self) -> str:
+        return f"{self.protocol}://{self.host}:{self.port}/:/timeline"
+
+    def __str__(self) -> str:
+        return f"{self.host}:{self.port}"
+
+
 class SubscribeManager:
-    subscribers: dict[DeviceId, list["Subscriber"]] = {}
-    running: bool = True
-    last_server_notify_state: dict[DeviceId, PlexPlayState] = {}
-    _cleanup_task: asyncio.Task[None] | None = None
+    def __init__(self) -> None:
+        self.subscribers: dict[DeviceId, list[Subscriber]] = {}
+        self.running = True
+        self.last_server_notify_state: dict[DeviceId, PlexPlayState] = {}
+        self._cleanup_task: asyncio.Task[None] | None = None
 
     @property
     def subscriber_ttl_seconds(self) -> int:
@@ -104,7 +120,7 @@ class SubscribeManager:
             device = next((d for d in devices if d.uuid == target_uuid), None)
         if device is None and adapter is not None:
             device = adapter.dlna
-        if isinstance(device, DlnaDevice):
+        if device is not None:
             device.stop_subscribe()
 
     async def start_cleanup_task(self) -> None:
@@ -146,18 +162,16 @@ class SubscribeManager:
         self,
         target_uuid: DeviceId,
         client_uuid: ClientId,
-        host: str,
-        port: int,
-        protocol: PlexProtocol = PlexProtocol.HTTP,
+        endpoint: SubscriberEndpoint,
         command_id: int = 0,
     ) -> None:
         logger.info("add sub %s to %s", client_uuid, target_uuid)
         s = self.get_subscriber(target_uuid, client_uuid)
         if s is not None:
-            s.update_connection(host=host, port=port, protocol=protocol, command_id=command_id)
+            s.update_connection(endpoint, command_id)
             return
         subs = self.subscribers.setdefault(target_uuid, [])
-        subs.append(Subscriber(client_uuid, host, port, self, protocol, command_id))
+        subs.append(Subscriber(client_uuid, endpoint, command_id))
 
     async def remove_subscriber(self, uuid: ClientId, target_uuid: DeviceId) -> None:
         logger.info("remove sub %s from %s", uuid, target_uuid)
@@ -301,22 +315,10 @@ class SubscribeManager:
 class Subscriber:
     BACKOFF_DELAYS: tuple[float, ...] = (2.0, 4.0, 8.0, 15.0, 30.0)
 
-    def __init__(
-        self,
-        uuid: ClientId,
-        host: str,
-        port: int,
-        manager: SubscribeManager,
-        protocol: PlexProtocol = PlexProtocol.HTTP,
-        command_id: int = 0,
-    ) -> None:
+    def __init__(self, uuid: ClientId, endpoint: SubscriberEndpoint, command_id: int = 0) -> None:
         self.uuid = uuid
-        self.host = host
-        self.port = port
-        self.protocol = protocol
+        self.endpoint = endpoint
         self.command_id = command_id
-        self.url = f"{protocol}://{host}:{port}/:/timeline"
-        self.manager = manager
         self.last_seen = datetime.now(UTC)
         self.consecutive_errors = 0
         self._backoff_until: float = 0.0
@@ -325,12 +327,9 @@ class Subscriber:
         self.consecutive_errors = 0
         self._backoff_until = 0.0
 
-    def update_connection(self, host: str, port: int, protocol: PlexProtocol, command_id: int) -> None:
-        self.host = host
-        self.port = port
-        self.protocol = protocol
+    def update_connection(self, endpoint: SubscriberEndpoint, command_id: int) -> None:
+        self.endpoint = endpoint
         self.command_id = command_id
-        self.url = f"{protocol}://{host}:{port}/:/timeline"
         self.reset_backoff()
         self.last_seen = datetime.now(UTC)
 
@@ -340,7 +339,7 @@ class Subscriber:
         msg = with_command_id(msg, self.command_id)
         try:
             async with http_session().post(
-                self.url,
+                self.endpoint.timeline_url,
                 data=msg,
                 headers=subscriber_send_headers(device),
                 timeout=aiohttp.ClientTimeout(total=3),
@@ -366,7 +365,7 @@ class Subscriber:
         return self.uuid == other.uuid
 
     def __repr__(self) -> str:
-        return f"{self.host}:{self.port}"
+        return str(self.endpoint)
 
 
 sub_man = SubscribeManager()

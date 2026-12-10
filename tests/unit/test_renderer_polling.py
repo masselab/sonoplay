@@ -27,18 +27,19 @@ async def test_track_switch_settles_when_renderer_continues_playing(
     adapter.dlna = renderer
     adapter.loop = asyncio.get_running_loop()
     adapter._operation_sequence = 0
+    adapter._operation = None
     adapter._check_post_operation_false_stop = _skip_post_operation_and_auto_next_checks
     with patch.object(DlnaState, "start_looping"):
         adapter.state = DlnaState(adapter, adapter.state_changed_callback)
-    adapter._start_transport_operation(new_uri)
+    operation = adapter._start_transport_operation(new_uri, paused=False, transcoded=False)
     adapter.state.state = TransportState.TRANSITIONING
 
     renderer.get_transport_info.return_value = TransportInfo(state=TransportState.PLAYING)
     renderer.get_position_info.return_value = PositionInfo(track_uri=old_uri, elapsed_ms=1000, track_duration_ms=180000)
     await adapter.state.check(None, check_count=10)
-    assert not adapter._active_operation_state_ready
+    assert not operation.state_ready
 
     renderer.get_position_info.return_value = PositionInfo(track_uri=new_uri, elapsed_ms=1000, track_duration_ms=180000)
     await adapter.state.check(None, check_count=11)
-    assert adapter._active_operation_state_confirmed
-    assert adapter._active_operation_event.is_set()
+    assert operation.state_confirmed
+    assert operation.settled.is_set()

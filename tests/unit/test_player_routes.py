@@ -8,6 +8,7 @@ from starlette.requests import Request
 from sonoplay.plex.companion import MediaType, RepeatMode, parse_media_type
 from sonoplay.plex.play_queue import PlayQueueKey
 from sonoplay.plex.server import PlexProtocol, PlexServer
+from sonoplay.plex.subscribe import SubscriberEndpoint
 from sonoplay.web.routes.player import router
 from sonoplay.web.validation import complete_plex_server
 
@@ -185,7 +186,7 @@ def test_set_parameters_applies_typed_values(client, adapter: MagicMock) -> None
 
     assert response.status_code == 200
     assert adapter.shuffle is True
-    assert adapter.queue.repeat is RepeatMode.ALL
+    adapter.set_repeat.assert_called_once_with(RepeatMode.ALL)
     adapter.set_volume.assert_awaited_once_with(40)
 
 
@@ -223,8 +224,8 @@ def test_subscribe_registers_the_typed_endpoint(client) -> None:
     test_client.get("/player/timeline/subscribe?commandID=4&port=32500&protocol=https", headers=HEADERS)
 
     args = add_subscriber.await_args
-    assert args.args == (TARGET, "plexamp", "testclient", 32500)
-    assert args.kwargs == {"protocol": PlexProtocol.HTTPS, "command_id": 4}
+    assert args.args == (TARGET, "plexamp", SubscriberEndpoint(PlexProtocol.HTTPS, "testclient", 32500))
+    assert args.kwargs == {"command_id": 4}
 
 
 def test_poll_rejects_a_wait_value_that_is_not_a_boolean(client) -> None:

@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from sonoplay.core.ids import (
+    DeviceId,
     parse_client_id,
     parse_device_id,
     parse_host_ip,
@@ -176,8 +177,10 @@ async def test_link_command_confirms_a_pin_and_shows_the_page_without_one() -> N
     device = MagicMock()
     device.name = "Kitchen"
     with patch("sonoplay.web.validation.get_device_by_uuid", AsyncMock(return_value=device)):
-        confirm = await link_command(uuid=RINCON, name="", pin_id="42", relink=False, check_status=False)
-        page = await link_command(uuid=RINCON, name="Kitchen", pin_id=None, relink=False, check_status=False)
+        confirm = await link_command(device_id=DeviceId(RINCON), name="", pin_id="42", relink=False, check_status=False)
+        page = await link_command(
+            device_id=DeviceId(RINCON), name="Kitchen", pin_id=None, relink=False, check_status=False
+        )
 
     assert confirm == ConfirmPin(device, "42")
     assert page == ShowLinkPage(device)

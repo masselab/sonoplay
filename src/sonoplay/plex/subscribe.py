@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -141,7 +143,7 @@ class SubscribeManager:
             if removed > 0:
                 logger.info("Cleaned up %d stale subscriber(s)", removed)
 
-    def get_subscriber(self, target_uuid: DeviceId, client_uuid: ClientId) -> "Subscriber | None":
+    def get_subscriber(self, target_uuid: DeviceId, client_uuid: ClientId) -> Subscriber | None:
         return next((s for s in self.subscribers.get(target_uuid, []) if s.uuid == client_uuid), None)
 
     def update_command_id(self, target_uuid: DeviceId, client_uuid: ClientId, command_id: int) -> None:

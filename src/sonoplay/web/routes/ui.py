@@ -23,7 +23,7 @@ from sonoplay.settings import settings
 from sonoplay.web.lifecycle import guess_host_ip
 from sonoplay.web.schemas import DisconnectResponse, LinkStatusResponse, PlexStatusResponse
 from sonoplay.web.templating import templates
-from sonoplay.web.validation import Device, device_for_raw_id
+from sonoplay.web.validation import Device, FormDeviceId, device_or_404
 
 router = APIRouter()
 
@@ -167,13 +167,13 @@ type LinkCommand = CheckLinkStatus | Relink | ConfirmPin | Rename | ShowLinkPage
 
 
 async def link_command(
-    uuid: Annotated[str, Form()],
+    device_id: FormDeviceId,
     name: Annotated[str, Form(), StringConstraints(strip_whitespace=True)] = "",
     pin_id: Annotated[PinId | None, Form(pattern=PIN_ID_PATTERN)] = None,
     relink: Annotated[bool, Form()] = False,
     check_status: Annotated[bool, Form()] = False,
 ) -> LinkCommand:
-    device = await device_for_raw_id(uuid)
+    device = await device_or_404(device_id)
     if check_status:
         return CheckLinkStatus(device)
     if relink:

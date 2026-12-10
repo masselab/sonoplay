@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 from collections.abc import Mapping
 from contextlib import suppress
@@ -114,17 +116,17 @@ async def read_store() -> list[VirtualDeviceDefinition]:
     return await asyncio.to_thread(_read)
 
 
-def volume_meta(device: "DlnaDevice") -> VolumeMeta:
+def volume_meta(device: DlnaDevice) -> VolumeMeta:
     return VolumeMeta(min=device.volume_min, max=device.volume_max, step=device.volume_step)
 
 
-def member_snapshot(device: "DlnaDevice") -> MemberSnapshot:
+def member_snapshot(device: DlnaDevice) -> MemberSnapshot:
     return MemberSnapshot(
         name=device.name, ip=device.ip, model=device.model, capabilities_hash=capability_signature(device)
     )
 
 
-def capability_signature(device: "DlnaDevice") -> str:
+def capability_signature(device: DlnaDevice) -> str:
     fingerprint = {
         "services": sorted(device.services.keys()),
         "volume": volume_meta(device).model_dump(),

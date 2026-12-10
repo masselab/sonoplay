@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import Depends, Header, HTTPException, Query, Request
+from fastapi import Depends, Form, Header, HTTPException, Query, Request
 from pydantic import BeforeValidator, ValidationError
 
 from sonoplay.core.ids import ClientId, DeviceId, parse_client_id, parse_device_id
@@ -8,6 +8,7 @@ from sonoplay.dlna.dlna_device import DlnaDevice
 from sonoplay.dlna.registry import get_device_by_uuid
 from sonoplay.dlna.virtual.devices import VirtualDlnaDevice
 from sonoplay.plex.companion import MediaType, parse_media_type
+from sonoplay.plex.play_queue import PlayQueueKey, parse_play_queue_key
 from sonoplay.plex.server import PlexServer
 from sonoplay.web.lifecycle import guess_host_ip
 
@@ -21,7 +22,7 @@ def _device_id_or_400(raw: str | None) -> DeviceId:
     return device_id
 
 
-async def _device_or_404(device_id: DeviceId) -> Device:
+async def device_or_404(device_id: DeviceId) -> Device:
     device = await get_device_by_uuid(device_id)
     if device is None:
         raise HTTPException(404, f"device not found {device_id}")
@@ -44,14 +45,14 @@ HostLearningTargetId = Annotated[DeviceId, Depends(host_learning_target_id)]
 
 
 async def target_device(device_id: TargetId) -> Device:
-    return await _device_or_404(device_id)
+    return await device_or_404(device_id)
 
 
 Target = Annotated[Device, Depends(target_device)]
 
 
 async def host_learning_target_device(device_id: HostLearningTargetId) -> Device:
-    return await _device_or_404(device_id)
+    return await device_or_404(device_id)
 
 
 HostLearningTarget = Annotated[Device, Depends(host_learning_target_device)]
@@ -62,7 +63,7 @@ MediaTypeQuery = Annotated[MediaType, Query(alias="type"), BeforeValidator(parse
 async def music_target(device_id: TargetId, media_type: MediaTypeQuery = MediaType.MUSIC) -> Device | None:
     if media_type is not MediaType.MUSIC:
         return None
-    return await _device_or_404(device_id)
+    return await device_or_404(device_id)
 
 
 MusicTarget = Annotated[Device | None, Depends(music_target)]
@@ -82,8 +83,21 @@ def virtual_device_id(virtual_uuid: str) -> DeviceId:
 VirtualDeviceIdPath = Annotated[DeviceId, Depends(virtual_device_id)]
 
 
-async def device_for_raw_id(raw: str) -> Device:
-    return await _device_or_404(_device_id_or_400(raw))
+def form_device_id(uuid: Annotated[str, Form()]) -> DeviceId:
+    return _device_id_or_400(uuid)
+
+
+FormDeviceId = Annotated[DeviceId, Depends(form_device_id)]
+
+
+def play_queue_key(raw: Annotated[str, Query(alias="containerKey")]) -> PlayQueueKey:
+    key = parse_play_queue_key(raw)
+    if key is None:
+        raise HTTPException(422, "containerKey is not a /playQueues/<id> key")
+    return key
+
+
+PlayQueueKeyQuery = Annotated[PlayQueueKey, Depends(play_queue_key)]
 
 
 def client_id(raw: Annotated[str | None, Header(alias="x-plex-client-identifier")] = None) -> ClientId | None:

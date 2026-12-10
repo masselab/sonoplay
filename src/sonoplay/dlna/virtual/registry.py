@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -79,7 +81,7 @@ _registry_lock = asyncio.Lock()
 _virtual_devices: dict[DeviceId, VirtualDlnaDevice] = {}
 
 
-_virtual_gdm_sessions: dict[DeviceId, "PlexGDM"] = {}
+_virtual_gdm_sessions: dict[DeviceId, PlexGDM] = {}
 
 
 async def _ensure_virtual_runtime(device: VirtualDlnaDevice) -> None:
@@ -159,7 +161,7 @@ class ReplaceVirtualDeviceMembers:
 type VirtualDeviceUpdate = RenameVirtualDevice | ReplaceVirtualDeviceMembers
 
 
-def _resolve_physical_members(member_uuids: Iterable[DeviceId]) -> list["DlnaDevice"]:
+def _resolve_physical_members(member_uuids: Iterable[DeviceId]) -> list[DlnaDevice]:
     resolved: list[DlnaDevice] = []
     by_uuid = {device.uuid: device for device in physical_devices}
     for member_uuid in member_uuids:
@@ -171,7 +173,7 @@ def _resolve_physical_members(member_uuids: Iterable[DeviceId]) -> list["DlnaDev
 
 
 def _build_definition(
-    uuid_value: DeviceId, name: str, member_devices: list["DlnaDevice"], created_at: datetime, now: datetime
+    uuid_value: DeviceId, name: str, member_devices: list[DlnaDevice], created_at: datetime, now: datetime
 ) -> VirtualDeviceDefinition:
     first_member = member_devices[0]
     member_signatures = {device.uuid: capability_signature(device) for device in member_devices}

@@ -195,7 +195,7 @@ async def test_external_playback_takeover_detaches_without_calling_stop(make_ada
 
 
 @pytest.mark.asyncio
-async def test_no_false_takeover_on_empty_html_escaped_or_active_op(make_adapter: AdapterFactory) -> None:
+async def test_no_false_takeover_on_cleared_html_escaped_or_active_op(make_adapter: AdapterFactory) -> None:
     adapter = make_adapter(uuid="dev-no-takeover", state_str="PLAYING", has_queue=True)
     plex_uri = "http://192.168.1.10:32400/library/parts/1/file.flac?a=1&b=2"
     html_escaped_plex_uri = plex_uri.replace("&", "&amp;")
@@ -208,9 +208,6 @@ async def test_no_false_takeover_on_empty_html_escaped_or_active_op(make_adapter
     ):
         adapter.state_changed_callback(
             StateChange(current_uri=FieldChange("previous", None), state=FieldChange(None, "PLAYING"))
-        )
-        adapter.state_changed_callback(
-            StateChange(current_uri=FieldChange(None, ""), state=FieldChange(None, "PLAYING"))
         )
         adapter.state_changed_callback(
             StateChange(current_uri=FieldChange(None, html_escaped_plex_uri), state=FieldChange(None, "PLAYING"))

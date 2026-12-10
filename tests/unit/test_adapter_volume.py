@@ -34,7 +34,7 @@ def volume_adapter(uninitialized_adapter: PlexDlnaAdapter) -> PlexDlnaAdapter:
     adapter.state.volume = 40
     adapter._requested_volume = None
     adapter._requested_volume_until = 0.0
-    adapter._volume_lock = None
+    adapter._volume_lock = asyncio.Lock()
     adapter._pending_volume = None
     adapter.dlna = _SlowRendererRecordingSetVolume(adapter.state)
     return adapter

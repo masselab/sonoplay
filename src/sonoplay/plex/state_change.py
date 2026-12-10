@@ -1,6 +1,11 @@
 import asyncio
 from dataclasses import dataclass, field
-from enum import StrEnum
+from enum import Enum, StrEnum
+from typing import Self
+
+from sonoplay.core.ids import TrackUri
+from sonoplay.dlna.renderer_replies import TransportChangeEvent
+from sonoplay.dlna.transport_state import TransportState
 
 NORMAL_ELAPSED_TICK_MS = 1000
 
@@ -22,10 +27,10 @@ class FieldChange[T]:
 
 @dataclass(frozen=True)
 class StateChange:
-    state: FieldChange[str | None] | None = None
+    state: FieldChange[TransportState | None] | None = None
     volume: FieldChange[int | None] | None = None
     elapsed: FieldChange[int] | None = None
-    current_uri: FieldChange[str | None] | None = None
+    current_uri: FieldChange[TrackUri | None] | None = None
     current_track_duration: FieldChange[int | None] | None = None
     muted: FieldChange[bool | None] | None = None
 
@@ -45,19 +50,19 @@ class StateChange:
         return bool(self.changed_fields)
 
     @property
-    def new_state(self) -> str | None:
+    def new_state(self) -> TransportState | None:
         return self.state.new if self.state else None
 
     @property
-    def old_state(self) -> str | None:
+    def old_state(self) -> TransportState | None:
         return self.state.old if self.state else None
 
     @property
-    def new_uri(self) -> str | None:
+    def new_uri(self) -> TrackUri | None:
         return self.current_uri.new if self.current_uri else None
 
     @property
-    def old_uri(self) -> str | None:
+    def old_uri(self) -> TrackUri | None:
         return self.current_uri.old if self.current_uri else None
 
     @property
@@ -76,3 +81,42 @@ class StateChangeWaiter:
 
     def is_woken_by(self, change: StateChange) -> bool:
         return not self.fields or bool(self.fields & change.changed_fields)
+
+
+class UriUpdate(Enum):
+    KEEP = "keep"
+    CLEAR = "clear"
+
+
+@dataclass(frozen=True)
+class StateUpdate:
+    state: TransportState | None = None
+    uri: TrackUri | UriUpdate = UriUpdate.KEEP
+    elapsed_ms: int | None = None
+
+    @classmethod
+    def from_event(cls, event: TransportChangeEvent) -> Self:
+        return cls(
+            state=event.state,
+            uri=UriUpdate.KEEP if event.uri is None else event.uri,
+            elapsed_ms=event.elapsed_ms,
+        )
+
+    @classmethod
+    def replacing_uri(cls, uri: TrackUri | None) -> Self:
+        return cls(uri=UriUpdate.CLEAR if uri is None else uri)
+
+    def next_uri(self, current: TrackUri | None) -> TrackUri | None:
+        match self.uri:
+            case UriUpdate.KEEP:
+                return current
+            case UriUpdate.CLEAR:
+                return None
+            case uri:
+                return uri
+
+
+@dataclass(frozen=True)
+class PolledTransport:
+    uri: TrackUri
+    state: TransportState

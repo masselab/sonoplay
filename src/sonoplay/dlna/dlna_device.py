@@ -12,11 +12,17 @@ from aiohttp import ClientConnectionError, ClientConnectorError
 
 from sonoplay.core.host_ip import host_ip_source
 from sonoplay.core.http import http_session
-from sonoplay.core.ids import ConnectionHost
+from sonoplay.core.ids import ConnectionHost, TrackUri
 from sonoplay.core.tasks import spawn_on
 from sonoplay.dlna.device_events import announce_device_disconnected
 from sonoplay.dlna.quirks import get_device_quirks
-from sonoplay.dlna.renderer_replies import PositionInfo, TransportInfo, mute_from_soap, volume_from_soap
+from sonoplay.dlna.renderer_replies import (
+    PositionInfo,
+    TransportInfo,
+    mute_from_soap,
+    play_allowed_from_soap,
+    volume_from_soap,
+)
 from sonoplay.dlna.xml import (
     UPNP_AVT_SERVICE_TYPE,
     UPNP_RC_SERVICE_TYPE,
@@ -566,7 +572,7 @@ class DlnaDevice:
 
     async def get_transport_info(self, client: aiohttp.ClientSession | None = None) -> TransportInfo | None:
         body = await self.action("GetTransportInfo", client=client)
-        return TransportInfo.from_soap(body) if body is not None else None
+        return None if body is None else TransportInfo.from_soap(body)
 
     get_renderer_transport_info = get_transport_info
 
@@ -582,7 +588,9 @@ class DlnaDevice:
         body = await self.action("GetMute", client=client)
         return mute_from_soap(body) if body is not None else None
 
-    async def set_av_transport_uri(self, uri: str, metadata: str, client: aiohttp.ClientSession | None = None) -> None:
+    async def set_av_transport_uri(
+        self, uri: TrackUri, metadata: str, client: aiohttp.ClientSession | None = None
+    ) -> None:
         await self.action("SetAVTransportURI", {"CurrentURI": uri, "CurrentURIMetaData": metadata}, client=client)
 
     async def play(self, client: aiohttp.ClientSession | None = None) -> None:
@@ -611,7 +619,7 @@ class DlnaDevice:
         while time.monotonic() < end_time:
             try:
                 result = await avt_service.control("GetCurrentTransportActions", {"InstanceID": 0}, client=client)
-                if result and "Play" in (result.get("Actions", "") or ""):
+                if result is not None and play_allowed_from_soap(result):
                     logger.debug("%s wait_for_can_play: ready", self.name)
                     return True
             except Exception as e:

@@ -1,6 +1,9 @@
 import asyncio
 
-from sonoplay.plex.state_change import FieldChange, StateChange, StateChangeWaiter, StateField
+from sonoplay.core.ids import TrackUri
+from sonoplay.dlna.renderer_replies import TransportChangeEvent
+from sonoplay.dlna.transport_state import TransportState
+from sonoplay.plex.state_change import FieldChange, StateChange, StateChangeWaiter, StateField, StateUpdate, UriUpdate
 
 
 def test_empty_change_is_falsy() -> None:
@@ -31,3 +34,28 @@ def test_waiter_wakes_only_on_its_fields() -> None:
     assert waiter.is_woken_by(StateChange(volume=FieldChange(10, 20)))
     assert not waiter.is_woken_by(StateChange(elapsed=FieldChange(1000, 2000)))
     assert not waiter.is_woken_by(StateChange(muted=FieldChange(False, True)))
+
+
+def _event(
+    state: TransportState | None = None, uri: TrackUri | None = None, elapsed_ms: int | None = None
+) -> TransportChangeEvent:
+    return TransportChangeEvent(state=state, uri=uri, elapsed_ms=elapsed_ms)
+
+
+def test_event_without_uri_keeps_the_current_uri() -> None:
+    update = StateUpdate.from_event(_event(state=TransportState.PLAYING))
+
+    assert update == StateUpdate(state=TransportState.PLAYING, uri=UriUpdate.KEEP, elapsed_ms=None)
+    assert update.next_uri(TrackUri("http://pms/a.flac")) == "http://pms/a.flac"
+
+
+def test_event_with_uri_replaces_the_current_uri() -> None:
+    update = StateUpdate.from_event(_event(uri=TrackUri("http://pms/b.flac"), elapsed_ms=0))
+
+    assert update.next_uri(TrackUri("http://pms/a.flac")) == "http://pms/b.flac"
+    assert update.elapsed_ms == 0
+
+
+def test_replacing_uri_with_none_clears_it() -> None:
+    assert StateUpdate.replacing_uri(None).next_uri(TrackUri("http://pms/a.flac")) is None
+    assert StateUpdate.replacing_uri(TrackUri("http://pms/b.flac")).uri == "http://pms/b.flac"

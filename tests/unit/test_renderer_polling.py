@@ -1,11 +1,12 @@
 import asyncio
-from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from sonoplay.core.ids import TrackUri
 from sonoplay.dlna.renderer_replies import PositionInfo, TransportInfo
+from sonoplay.dlna.transport_state import TransportState
 from sonoplay.plex.adapters import PlexDlnaAdapter
 from sonoplay.plex.dlna_state import DlnaState
 from sonoplay.plex.state_change import StateChange
@@ -19,8 +20,8 @@ def _skip_post_operation_and_auto_next_checks(change: StateChange) -> bool:
 async def test_track_switch_settles_when_renderer_continues_playing(
     uninitialized_adapter: PlexDlnaAdapter,
 ) -> None:
-    old_uri = "http://pms.example/old"
-    new_uri = "http://pms.example/new"
+    old_uri = TrackUri("http://pms.example/old")
+    new_uri = TrackUri("http://pms.example/new")
     renderer = SimpleNamespace(name="renderer", get_position_info=AsyncMock(), get_transport_info=AsyncMock())
     adapter = uninitialized_adapter
     adapter.dlna = renderer
@@ -30,18 +31,14 @@ async def test_track_switch_settles_when_renderer_continues_playing(
     with patch.object(DlnaState, "start_looping"):
         adapter.state = DlnaState(adapter, adapter.state_changed_callback)
     adapter._start_transport_operation(new_uri)
-    adapter.state.state = "TRANSITIONING"
+    adapter.state.state = TransportState.TRANSITIONING
 
-    renderer.get_transport_info.return_value = TransportInfo(state="PLAYING")
-    renderer.get_position_info.return_value = PositionInfo(
-        track_uri=old_uri, elapsed=timedelta(seconds=1), track_duration=timedelta(minutes=3)
-    )
+    renderer.get_transport_info.return_value = TransportInfo(state=TransportState.PLAYING)
+    renderer.get_position_info.return_value = PositionInfo(track_uri=old_uri, elapsed_ms=1000, track_duration_ms=180000)
     await adapter.state.check(None, check_count=10)
     assert not adapter._active_operation_state_ready
 
-    renderer.get_position_info.return_value = PositionInfo(
-        track_uri=new_uri, elapsed=timedelta(seconds=1), track_duration=timedelta(minutes=3)
-    )
+    renderer.get_position_info.return_value = PositionInfo(track_uri=new_uri, elapsed_ms=1000, track_duration_ms=180000)
     await adapter.state.check(None, check_count=11)
     assert adapter._active_operation_state_confirmed
     assert adapter._active_operation_event.is_set()

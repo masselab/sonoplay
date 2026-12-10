@@ -10,10 +10,11 @@ from typing import TYPE_CHECKING, Protocol
 
 import aiohttp
 
+from sonoplay.core.ids import TrackUri
+from sonoplay.dlna.renderer_replies import PositionInfo, TransportInfo
 from sonoplay.dlna.transport_state import TransportState
 from sonoplay.dlna.volume import convert_volume
-from sonoplay.dlna.xml import parse_timedelta
-from sonoplay.plex.state_change import FieldChange, StateChange
+from sonoplay.plex.state_change import FieldChange, PolledTransport, StateChange, StateUpdate
 from sonoplay.settings import settings
 
 if TYPE_CHECKING:
@@ -27,7 +28,7 @@ class StateChangeCallback(Protocol):
         self,
         changed_state: StateChange,
         *,
-        polled_transport: tuple[str, str] | None = None,
+        polled_transport: PolledTransport | None = None,
     ) -> None: ...
 
 
@@ -40,13 +41,13 @@ class DlnaState:
     CLIENT_INACTIVE_AFTER = timedelta(seconds=90)
     SHUTDOWN_JOIN_TIMEOUT_SECONDS = 2.0
 
-    def __init__(self, adapter: "PlexDlnaAdapter", state_change_callback: StateChangeCallback | None = None) -> None:
+    def __init__(self, adapter: "PlexDlnaAdapter", state_change_callback: StateChangeCallback) -> None:
         self.adapter = adapter
         self.dlna = adapter.dlna
-        self._state: str | None = None
+        self._state: TransportState | None = None
         self._volume: int | None = None
         self._elapsed: int = 0
-        self._current_uri: str | None = None
+        self._current_uri: TrackUri | None = None
         self._current_track_duration: int | None = None
         self._muted: bool | None = None
 
@@ -135,11 +136,11 @@ class DlnaState:
             self._wakeup_loop()
 
     @property
-    def state(self) -> str | None:
+    def state(self) -> TransportState | None:
         return self._state
 
     @state.setter
-    def state(self, value: str | None) -> None:
+    def state(self, value: TransportState | None) -> None:
         recording = self._changed_state
         if recording is not None and self._state != value:
             self._changed_state = replace(recording, state=FieldChange(self._state, value))
@@ -168,11 +169,11 @@ class DlnaState:
         self._elapsed = value
 
     @property
-    def current_uri(self) -> str | None:
+    def current_uri(self) -> TrackUri | None:
         return self._current_uri
 
     @current_uri.setter
-    def current_uri(self, value: str | None) -> None:
+    def current_uri(self, value: TrackUri | None) -> None:
         recording = self._changed_state
         if recording is not None and self._current_uri != value:
             self._changed_state = replace(recording, current_uri=FieldChange(self._current_uri, value))
@@ -269,13 +270,10 @@ class DlnaState:
             self._poll(self.dlna.get_mute(client=client) if wants_mute else None),
         )
         self.begin_change_session()
-        polled_uri = None
-        polled_state = None
         if position is not None:
-            polled_uri = position.track_uri
-            self.elapsed = int(position.elapsed.total_seconds() * 1000)
+            self.elapsed = position.elapsed_ms
             self.current_uri = position.track_uri
-            self.current_track_duration = int(position.track_duration.total_seconds() * 1000)
+            self.current_track_duration = position.track_duration_ms
             if (
                 transport is None
                 and not self._changed_state
@@ -284,20 +282,27 @@ class DlnaState:
                 if __debug__:
                     logger.debug("dlna %s no elapsed change? retry state", self.dlna.name)
                 transport = await self._poll(self.dlna.get_transport_info(client=client))
-        if transport is not None and transport.state:
-            polled_state = transport.state
+        if transport is not None:
             self.state = transport.state
         if device_volume is not None:
             self.volume = convert_volume(device_volume, self.dlna.volume_max, self.dlna.volume_min, 100, 0, 1)
         if muted is not None:
             self.muted = muted
         changed_state = self.end_change_session()
-        if self.state_change_callback and changed_state is not None:
-            same_operation_still_active = bool(operation_id) and operation_id == self.adapter._active_operation_id
-            if same_operation_still_active and polled_uri and polled_state:
-                self.state_change_callback(changed_state, polled_transport=(polled_uri, polled_state))
-            elif changed_state:
-                self.state_change_callback(changed_state)
+        if changed_state is None:
+            return
+        polled = self._polled_transport(position, transport)
+        same_operation_still_active = bool(operation_id) and operation_id == self.adapter._active_operation_id
+        if same_operation_still_active and polled is not None:
+            self.state_change_callback(changed_state, polled_transport=polled)
+        elif changed_state:
+            self.state_change_callback(changed_state)
+
+    @staticmethod
+    def _polled_transport(position: PositionInfo | None, transport: TransportInfo | None) -> PolledTransport | None:
+        if position is None or position.track_uri is None or transport is None:
+            return None
+        return PolledTransport(uri=position.track_uri, state=transport.state)
 
     @property
     def loop_interval(self) -> float:
@@ -342,57 +347,46 @@ class DlnaState:
                 await self.wait_for_next_loop()
         logger.debug("%s state loop stopped", self.dlna.name)
 
-    def update(self, state: str = "", uri: str | None = "", position: str = "") -> None:
-        elapsed: int | str = ""
-        if position:
-            elapsed = int(parse_timedelta(position).total_seconds() * 1000)
-        if (
-            (state == "" or self.state == state)
-            and (uri == "" or self.current_uri == uri)
-            and (elapsed == "" or self.elapsed == elapsed)
-        ):
+    def update(self, change: StateUpdate) -> None:
+        if self._next_values(change) is None:
             return
         loop_obj = self.running_loop
         loop_alive = self.looping_thread is not None and self.looping_thread.is_alive()
         loop_ready = loop_alive and loop_obj is not None and not loop_obj.is_closed()
         if not loop_ready:
             self.start_looping()
-            self._apply_update_without_loop(state=state, uri=uri, elapsed=elapsed)
+            self._apply_update_without_loop(change)
             return
         assert loop_obj is not None
         if current_thread() == self.looping_thread:
-            loop_obj.create_task(self.update_in_thread(state=state, uri=uri, elapsed=elapsed))
+            loop_obj.create_task(self.update_in_thread(change))
         else:
-            future = asyncio.run_coroutine_threadsafe(
-                self.update_in_thread(state=state, uri=uri, elapsed=elapsed), loop_obj
-            )
+            future = asyncio.run_coroutine_threadsafe(self.update_in_thread(change), loop_obj)
             future.add_done_callback(self._log_failed_update)
 
     def _log_failed_update(self, future: Future[None]) -> None:
         if not future.cancelled() and future.exception() is not None:
             logger.warning("%s state update failed: %r", self.dlna.name, future.exception())
 
-    def _next_values(
-        self, state: str | None, uri: str | None, elapsed: int | str
-    ) -> tuple[str | None, str | None, int] | None:
+    def _next_values(self, change: StateUpdate) -> tuple[TransportState | None, TrackUri | None, int] | None:
         next_values = (
-            self.state if state == "" else state,
-            self.current_uri if uri == "" else uri,
-            self.elapsed if elapsed == "" else int(elapsed),
+            self.state if change.state is None else change.state,
+            change.next_uri(self.current_uri),
+            self.elapsed if change.elapsed_ms is None else change.elapsed_ms,
         )
         return None if next_values == (self.state, self.current_uri, self.elapsed) else next_values
 
-    def _apply(self, next_state: str | None, next_uri: str | None, next_elapsed: int) -> None:
+    def _apply(self, next_state: TransportState | None, next_uri: TrackUri | None, next_elapsed: int) -> None:
         self.begin_change_session()
         self.state = next_state
         self.current_uri = next_uri
         self.elapsed = next_elapsed
         changed = self.end_change_session()
-        if changed and self.state_change_callback:
+        if changed:
             self.state_change_callback(changed)
 
-    async def update_in_thread(self, state: str | None = "", uri: str | None = "", elapsed: int | str = "") -> None:
-        next_values = self._next_values(state, uri, elapsed)
+    async def update_in_thread(self, change: StateUpdate) -> None:
+        next_values = self._next_values(change)
         if next_values is None:
             return
         if __debug__:
@@ -402,8 +396,8 @@ class DlnaState:
         async with self.change_session_lock:
             self._apply(*next_values)
 
-    def _apply_update_without_loop(self, state: str | None = "", uri: str | None = "", elapsed: int | str = "") -> None:
-        next_values = self._next_values(state, uri, elapsed)
+    def _apply_update_without_loop(self, change: StateUpdate) -> None:
+        next_values = self._next_values(change)
         if next_values is None:
             return
         if __debug__:

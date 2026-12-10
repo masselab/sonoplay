@@ -1,32 +1,38 @@
 from dataclasses import dataclass
-from datetime import timedelta
+import logging
+from typing import Self
 
-from sonoplay.dlna.xml import XmlElement, element, elements, parse_timedelta, text
+from sonoplay.core.ids import TrackUri, parse_track_uri
+from sonoplay.dlna.transport_state import TransportState, parse_transport_state
+from sonoplay.dlna.xml import XmlElement, element, elements, parse_duration_ms, text
+
+logger = logging.getLogger(__name__)
 
 TRUTHY_UPNP_BOOLEANS = frozenset({"1", "true", "yes"})
 
 
 @dataclass(frozen=True)
 class TransportInfo:
-    state: str | None
+    state: TransportState
 
     @classmethod
-    def from_soap(cls, body: XmlElement) -> "TransportInfo":
-        return cls(state=text(body, "CurrentTransportState") or None)
+    def from_soap(cls, body: XmlElement) -> Self | None:
+        state = parse_transport_state(text(body, "CurrentTransportState"))
+        return None if state is None else cls(state=state)
 
 
 @dataclass(frozen=True)
 class PositionInfo:
-    track_uri: str | None
-    elapsed: timedelta
-    track_duration: timedelta
+    track_uri: TrackUri | None
+    elapsed_ms: int
+    track_duration_ms: int
 
     @classmethod
-    def from_soap(cls, body: XmlElement) -> "PositionInfo":
+    def from_soap(cls, body: XmlElement) -> Self:
         return cls(
-            track_uri=text(body, "TrackURI"),
-            elapsed=parse_timedelta(body.get("RelTime")),
-            track_duration=parse_timedelta(body.get("TrackDuration")),
+            track_uri=parse_track_uri(text(body, "TrackURI")),
+            elapsed_ms=parse_duration_ms(body.get("RelTime")),
+            track_duration_ms=parse_duration_ms(body.get("TrackDuration")),
         )
 
 
@@ -47,25 +53,39 @@ def mute_from_soap(body: XmlElement) -> bool | None:
     return reported.strip().lower() in TRUTHY_UPNP_BOOLEANS
 
 
+def play_allowed_from_soap(body: XmlElement) -> bool:
+    return "Play" in (text(body, "Actions") or "")
+
+
+def _reported_elapsed_ms(instance: XmlElement) -> int | None:
+    position = text(instance, "RelativeTimePosition", "@val")
+    return parse_duration_ms(position) if position else None
+
+
 @dataclass(frozen=True)
 class TransportChangeEvent:
-    state: str
-    uri: str
-    position: str
+    state: TransportState | None
+    uri: TrackUri | None
+    elapsed_ms: int | None
 
     @classmethod
-    def from_notify(cls, notify: XmlElement) -> "TransportChangeEvent | None":
-        for event_property in elements(element(notify, "propertyset"), "property"):
-            instance = element(event_property, "LastChange", "Event", "InstanceID")
-            if instance is None:
-                continue
-            return cls(
-                state=text(instance, "TransportState", "@val") or "",
-                uri=text(instance, "AVTransportURI", "@val") or "",
-                position=text(instance, "RelativeTimePosition", "@val") or "",
-            )
-        return None
-
-    @property
-    def is_empty(self) -> bool:
-        return not self.state and not self.uri and not self.position
+    def from_notify(cls, notify: XmlElement) -> Self | None:
+        instance = next(
+            (
+                found
+                for event_property in elements(element(notify, "propertyset"), "property")
+                if (found := element(event_property, "LastChange", "Event", "InstanceID")) is not None
+            ),
+            None,
+        )
+        if instance is None:
+            return None
+        event = cls(
+            state=parse_transport_state(text(instance, "TransportState", "@val")),
+            uri=parse_track_uri(text(instance, "AVTransportURI", "@val")),
+            elapsed_ms=_reported_elapsed_ms(instance),
+        )
+        if event == cls(state=None, uri=None, elapsed_ms=None):
+            logger.debug("ignoring notice no info")
+            return None
+        return event

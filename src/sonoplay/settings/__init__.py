@@ -14,9 +14,11 @@ from sonoplay.core.ids import (
     ConnectionHost,
     HostIp,
     LocationUrl,
+    PlexToken,
     parse_connection_host,
     parse_host_ip,
     parse_location_url,
+    parse_plex_token,
 )
 from sonoplay.core.logging import LogLevel, parse_log_level
 from sonoplay.settings.datastore import (
@@ -142,7 +144,6 @@ class Settings(BaseSettings):
     platform: str = "Linux"
     platform_version: str = "1"
     client_device: Annotated[str | None, BeforeValidator(_blank_as_none)] = None
-    client_device_name: str | None = None
     client_model: Annotated[str | None, BeforeValidator(_blank_as_none)] = None
     client_profile: Annotated[str | None, BeforeValidator(_blank_as_none)] = None
     plex_notify_interval: float = 0.5
@@ -250,10 +251,10 @@ class Settings(BaseSettings):
             mutator(devices.setdefault(uuid, DeviceRecordDict()))
             self.save_data(devices)
 
-    def get_token_for_uuid(self, uuid: str) -> str | None:
-        return self._device_record(uuid).get("token")
+    def get_token_for_uuid(self, uuid: str) -> PlexToken | None:
+        return parse_plex_token(self._device_record(uuid).get("token"))
 
-    def set_token_for_uuid(self, uuid: str, token: str | None) -> None:
+    def set_token_for_uuid(self, uuid: str, token: PlexToken | None) -> None:
         self._mutate_device_record(uuid, lambda record: record.update({"token": token}))
 
     def get_device_stats(self, uuid: str) -> DeviceStatsDict:

@@ -9,8 +9,8 @@ class NowPlayingTrackDict(TypedDict):
     artist: str | None
     album: str | None
     duration: int | None
-    key: str | None
-    ratingKey: str | None
+    key: str
+    ratingKey: str
     grandparentKey: str | None
     parentKey: str | None
     grandparentRatingKey: str | None

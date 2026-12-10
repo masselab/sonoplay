@@ -216,7 +216,8 @@ async def _device_entry(d: DlnaDevice) -> ApiDeviceEntryDict:
     }
     if not entry["binded"]:
         with suppress(Exception):
-            entry["pin"], entry["pin_id"] = await pin_login.get_pin(d)
+            pin = await pin_login.get_pin(d)
+            entry["pin"], entry["pin_id"] = pin.code, pin.id
     return entry
 
 

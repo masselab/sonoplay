@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from sonoplay.core.ids import PlexToken
 from sonoplay.dlna.virtual import registry, store
 from sonoplay.dlna.virtual.devices import VirtualDlnaDevice
 from sonoplay.dlna.virtual.store import MemberCapabilityDict, VirtualDeviceDefinition
@@ -34,7 +35,7 @@ def test_corrupt_data_file_is_quarantined_not_overwritten(tmp_path: Path) -> Non
     settings = _settings_in(tmp_path)
 
     assert settings.load_data() == {}
-    settings.set_token_for_uuid("uuid:b", "new")
+    settings.set_token_for_uuid("uuid:b", PlexToken("new"))
 
     quarantined = list(tmp_path.glob("data.json.corrupt-*"))
     assert len(quarantined) == 1

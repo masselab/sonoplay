@@ -39,6 +39,13 @@ def test_old_data_file_without_newer_keys_loads_with_defaults(tmp_path: Path) ->
     assert datastore.get_onboarding_state() == {"completed": True, "completed_at": None, "steps": {}}
 
 
+@pytest.mark.parametrize("stored_token", ["", "   "])
+def test_a_blank_stored_token_reads_as_unlinked(tmp_path: Path, stored_token: str) -> None:
+    settings = _settings_with_data_file(tmp_path, json.dumps({"uuid:a": {"token": stored_token}}))
+
+    assert settings.get_token_for_uuid("uuid:a") is None
+
+
 def test_saving_keeps_the_on_disk_shape(tmp_path: Path) -> None:
     settings = _settings_with_data_file(tmp_path, json.dumps({"__meta__": {"audio_settings": {"bitrate_kbps": None}}}))
 

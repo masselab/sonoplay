@@ -3,12 +3,11 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 import xml.etree.ElementTree as ET
 
-from plex_factories import make_plex_lib, make_plex_server
+from plex_factories import make_play_queue, make_plex_lib, make_plex_server
 import pytest
 
 from sonoplay.plex.models import PlexTrack
 import sonoplay.plex.play_queue as play_queue_mod
-from sonoplay.plex.play_queue import PlayQueue
 import sonoplay.plex.plex_lib as plex_lib_mod
 
 
@@ -19,7 +18,7 @@ def _without_pms_address_override(monkeypatch):
 
 
 def _make_queue(plex_lib=None):
-    return PlayQueue(container_key="/playQueues/1", plex_lib=plex_lib or make_plex_lib())
+    return make_play_queue(plex_lib)
 
 
 def _make_plex_lib(**server_fields):
@@ -30,6 +29,7 @@ def _track(**overrides):
     data = {
         "key": "/library/metadata/999",
         "ratingKey": "999",
+        "playQueueItemID": 1,
         "title": "My Song",
         "grandparentTitle": "My Artist",
         "parentTitle": "My Album",

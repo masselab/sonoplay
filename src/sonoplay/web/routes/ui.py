@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from enum import StrEnum
 import logging
 from typing import Annotated
 
@@ -7,7 +8,7 @@ from fastapi.responses import Response
 from pydantic import StringConstraints
 
 from sonoplay.core.http import http_session
-from sonoplay.core.ids import PIN_ID_PATTERN, PinId
+from sonoplay.core.ids import PIN_ID_PATTERN, PinId, PlexToken
 from sonoplay.dlna.dlna_device import (
     DlnaDevice,
     devices,
@@ -20,7 +21,7 @@ from sonoplay.plex import pin_login
 from sonoplay.plex.adapters import PlexDlnaAdapter, adapter_by_device
 from sonoplay.settings import settings
 from sonoplay.web.lifecycle import guess_host_ip
-from sonoplay.web.schemas import DisconnectResponse, PlexStatusResponse
+from sonoplay.web.schemas import DisconnectResponse, LinkStatusResponse, PlexStatusResponse
 from sonoplay.web.templating import templates
 from sonoplay.web.validation import Device, device_for_raw_id
 
@@ -29,11 +30,29 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-PLEX_TV_TOKEN_REVOKED_STATUSES = (401, 403, 404)
+class PlexTvLink(StrEnum):
+    LINKED = "linked"
+    UNVERIFIED = "unverified"
+    REVOKED = "revoked"
+    NOT_LINKED = "not_linked"
 
 
-def _assumed_linked_unverified() -> dict[str, str]:
-    return {"status": "linked", "message": "Device appears linked (unable to verify with plex.tv)"}
+PLEX_TV_LINK_BY_HTTP_STATUS = {
+    200: PlexTvLink.LINKED,
+    401: PlexTvLink.REVOKED,
+    403: PlexTvLink.REVOKED,
+    404: PlexTvLink.REVOKED,
+}
+LINKED_RESPONSES: dict[PlexTvLink, LinkStatusResponse] = {
+    PlexTvLink.LINKED: LinkStatusResponse(status="linked", message="Device is currently linked"),
+    PlexTvLink.UNVERIFIED: LinkStatusResponse(
+        status="linked", message="Device appears linked (unable to verify with plex.tv)"
+    ),
+}
+
+
+def plex_tv_link_from_http(status: int) -> PlexTvLink:
+    return PLEX_TV_LINK_BY_HTTP_STATUS.get(status, PlexTvLink.UNVERIFIED)
 
 
 @router.get("/api/plex-status")
@@ -48,7 +67,7 @@ async def plex_status() -> PlexStatusResponse:
     )
 
 
-def _set_plex_token(adapter: PlexDlnaAdapter, token: str | None) -> None:
+def _set_plex_token(adapter: PlexDlnaAdapter, token: PlexToken | None) -> None:
     settings.set_token_for_uuid(adapter.dlna.uuid, token)
     adapter.plex_bind_token = token
     pin_login.clear_pin_cache(adapter.dlna.uuid)
@@ -91,28 +110,28 @@ async def virtual_devices_page(request: Request) -> Response:
     return await _page(request, "virtual_devices.html", "groups")
 
 
-async def _verify_link_with_plex_tv(
-    device: DlnaDevice | VirtualDlnaDevice,
-    adapter: PlexDlnaAdapter,
-) -> dict[str, str] | None:
-    if not adapter.plex_bind_token:
-        return None
+async def _plex_tv_link(device: DlnaDevice | VirtualDlnaDevice, token: PlexToken) -> PlexTvLink:
     try:
         async with http_session().get(
-            f"https://plex.tv/devices/{device.uuid}", headers={"X-Plex-Token": adapter.plex_bind_token}
+            f"https://plex.tv/devices/{device.uuid}", headers={"X-Plex-Token": token}
         ) as response:
-            if response.status == 200:
-                return {"status": "linked", "message": "Device is currently linked"}
-            if response.status in PLEX_TV_TOKEN_REVOKED_STATUSES:
-                _set_plex_token(adapter, None)
-                return None
-            return _assumed_linked_unverified()
+            return plex_tv_link_from_http(response.status)
     except Exception as e:
         logger.warning("Error verifying device link with plex.tv: %s", e)
-        return _assumed_linked_unverified()
+        return PlexTvLink.UNVERIFIED
 
 
-async def _store_plex_token(adapter: PlexDlnaAdapter, token: str | None) -> None:
+async def _verify_link_with_plex_tv(device: DlnaDevice | VirtualDlnaDevice, adapter: PlexDlnaAdapter) -> PlexTvLink:
+    token = adapter.plex_bind_token
+    if token is None:
+        return PlexTvLink.NOT_LINKED
+    link = await _plex_tv_link(device, token)
+    if link is PlexTvLink.REVOKED:
+        _set_plex_token(adapter, None)
+    return link
+
+
+async def _store_plex_token(adapter: PlexDlnaAdapter, token: PlexToken | None) -> None:
     _set_plex_token(adapter, token)
     await adapter.update_plex_tv_connection()
 
@@ -166,38 +185,40 @@ async def link_command(
     return ShowLinkPage(device)
 
 
-async def _not_linked_with_new_pin(device: Device) -> dict[str, str]:
-    pin, new_pin_id = await pin_login.get_pin(device)
-    return {"status": "not_linked", "pin": pin, "pin_id": new_pin_id, "message": "Device is not linked"}
+async def _not_linked_with_new_pin(device: Device) -> LinkStatusResponse:
+    pin = await pin_login.get_pin(device)
+    return LinkStatusResponse(status="not_linked", pin=pin.code, pin_id=pin.id, message="Device is not linked")
 
 
 @router.post("/", response_model=None)
 async def link_device(
     request: Request, command: Annotated[LinkCommand, Depends(link_command)]
-) -> dict[str, str] | Response:
+) -> LinkStatusResponse | Response:
     adapter = await adapter_by_device(command.device)
     match command:
         case CheckLinkStatus(device=device):
-            link_status = await _verify_link_with_plex_tv(device, adapter)
-            return link_status if link_status is not None else await _not_linked_with_new_pin(device)
+            link = await _verify_link_with_plex_tv(device, adapter)
+            if link in LINKED_RESPONSES:
+                return LINKED_RESPONSES[link]
+            return await _not_linked_with_new_pin(device)
         case Relink(device=device):
             await _store_plex_token(adapter, None)
-            pin, new_pin_id = await pin_login.get_pin(device)
+            pin = await pin_login.get_pin(device)
             logger.info("Device unlinked from Plex: %s (%s)", device.name, device.uuid)
-            return {"status": "unlinked", "pin": pin, "pin_id": new_pin_id}
+            return LinkStatusResponse(status="unlinked", pin=pin.code, pin_id=pin.id)
         case ConfirmPin(device=device, pin_id=pin_id):
             token = await pin_login.check_pin(pin_id, device)
-            if token:
+            if token is not None:
                 await _store_plex_token(adapter, token)
                 logger.info("Device linked to Plex: %s (%s)", device.name, device.uuid)
-                return {"status": "linked", "message": "Device successfully linked"}
-            pin, _ = await pin_login.get_pin(device)
-            return {
-                "status": "not_linked",
-                "pin": pin,
-                "pin_id": pin_id,
-                "message": "Device not yet authenticated at plex.tv/link",
-            }
+                return LinkStatusResponse(status="linked", message="Device successfully linked")
+            pin = await pin_login.get_pin(device)
+            return LinkStatusResponse(
+                status="not_linked",
+                pin=pin.code,
+                pin_id=pin_id,
+                message="Device not yet authenticated at plex.tv/link",
+            )
         case Rename(device=device, name=name):
             device.name = name
             settings.save_dlna_name_alias(device.uuid, name)

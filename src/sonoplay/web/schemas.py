@@ -3,7 +3,8 @@ from typing import Annotated, Literal, NotRequired, TypedDict
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 
-from sonoplay.core.ids import DeviceId, DeviceIdField
+from sonoplay.core.ids import DeviceId, DeviceIdField, PinId
+from sonoplay.core.serialization import is_none
 from sonoplay.dlna.virtual.devices import VirtualDeviceSummaryDict
 from sonoplay.dlna.virtual.registry import (
     PhysicalDeviceSnapshotDict,
@@ -159,7 +160,7 @@ class ApiDeviceEntryDict(TypedDict):
     artwork_urls: list[str]
     plex_client: PlexClientInfoDict | None
     pin: NotRequired[str]
-    pin_id: NotRequired[str]
+    pin_id: NotRequired[PinId]
 
 
 class ApiDevicesResponseDict(TypedDict):
@@ -185,3 +186,12 @@ class PlexStatusResponse(BaseModel):
     model_config = FROZEN
 
     connected: bool
+
+
+class LinkStatusResponse(BaseModel):
+    model_config = FROZEN
+
+    status: Literal["linked", "not_linked", "unlinked"]
+    pin: str | None = Field(None, exclude_if=is_none)
+    pin_id: PinId | None = Field(None, exclude_if=is_none)
+    message: str | None = Field(None, exclude_if=is_none)

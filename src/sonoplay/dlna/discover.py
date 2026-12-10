@@ -6,6 +6,8 @@ import socket
 import time
 from typing import override
 
+from sonoplay.core.host_ip import host_ip_source
+from sonoplay.core.ids import HostIp
 from sonoplay.core.net import DatagramTransportLike
 from sonoplay.core.tasks import spawn
 from sonoplay.settings import settings
@@ -14,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 SSDP_BROADCAST_PORT = 1900
 SSDP_BROADCAST_ADDR = "239.255.255.250"
+ANY_INTERFACE = "0.0.0.0"
 
 SSDP_SEARCH_TARGETS = [
     "ssdp:all",
@@ -38,26 +41,6 @@ def build_msearch(st: str) -> str:
         "",
     ]
     return "\r\n".join(params)
-
-
-def guess_local_ip() -> str:
-    if settings.host_ip and settings.host_ip not in ("0.0.0.0", "127.0.0.1"):
-        return settings.host_ip
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("8.8.8.8", 80))
-            return str(s.getsockname()[0])
-    except Exception:
-        return "0.0.0.0"
-
-
-def ensure_host_ip() -> str | None:
-    if settings.host_ip in (None, "0.0.0.0"):
-        detected = guess_local_ip()
-        if detected != "0.0.0.0":
-            settings.host_ip = detected
-            logger.info("detected local host ip %s", detected)
-    return None if settings.host_ip == "0.0.0.0" else settings.host_ip
 
 
 class SsdpDiscoveryProtocol(asyncio.DatagramProtocol):
@@ -114,6 +97,20 @@ def _join_ssdp_multicast_group(sock: socket.socket, interface_ip: str) -> None:
     sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, membership)
 
 
+def _join_on_interface(sock: socket.socket, local_ip: HostIp | None) -> None:
+    if local_ip is None:
+        logger.warning("dlna discover set iface failed: no routable local ip detected")
+        _join_ssdp_multicast_group(sock, ANY_INTERFACE)
+        return
+    try:
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(local_ip))
+        _join_ssdp_multicast_group(sock, local_ip)
+        logger.info("dlna discover using local ip %s", local_ip)
+    except OSError as e:
+        logger.warning("dlna discover set iface failed %s: %s", local_ip, e)
+        _join_ssdp_multicast_group(sock, ANY_INTERFACE)
+
+
 def get_protocol(discover: "DlnaDiscover") -> Callable[[], SsdpDiscoveryProtocol]:
     return partial(SsdpDiscoveryProtocol, discover)
 
@@ -160,17 +157,7 @@ class DlnaDiscover:
         self.socket.bind(("", SSDP_BROADCAST_PORT + 10))
         self.socket.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 4)
 
-        local_ip = guess_local_ip()
-        try:
-            if local_ip == "0.0.0.0":
-                raise ValueError("no routable local ip detected")
-            self.socket.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(local_ip))
-            _join_ssdp_multicast_group(self.socket, local_ip)
-            logger.info("dlna discover using local ip %s", local_ip)
-        except Exception as e:
-            logger.warning("dlna discover set iface failed %s: %s", local_ip, e)
-            _join_ssdp_multicast_group(self.socket, "0.0.0.0")
-
+        _join_on_interface(self.socket, host_ip_source.multicast_interface())
         self.socket.setblocking(False)
 
     async def _location_url_retry_loop(self) -> None:

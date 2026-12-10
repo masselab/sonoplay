@@ -1,36 +1,134 @@
-import re
+from typing import Annotated
 
-from fastapi import HTTPException
+from fastapi import Depends, Header, HTTPException, Query, Request
+from pydantic import BeforeValidator, ValidationError
 
+from sonoplay.core.ids import ClientId, DeviceId, parse_client_id, parse_device_id
 from sonoplay.dlna.dlna_device import DlnaDevice
 from sonoplay.dlna.registry import get_device_by_uuid
 from sonoplay.dlna.virtual.devices import VirtualDlnaDevice
+from sonoplay.plex.companion import MediaType, parse_media_type
+from sonoplay.plex.server import PlexServer
+from sonoplay.web.lifecycle import guess_host_ip
 
-_UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-_STANDARD_OR_VIRTUAL_DEVICE_UUID = rf"(?:virtual-)?{_UUID}"
-_SONOS_RINCON_ID = r"RINCON_[0-9A-F]{12,17}"
-_UUID_PREFIXED_DEVICE_ID = rf"uuid:{_UUID}"
-_OTHER_VENDOR_ALPHANUMERIC_DEVICE_ID = r"[A-Za-z0-9_-]{8,64}"
-DEVICE_ID_PATTERN = re.compile(
-    rf"^(?:{_STANDARD_OR_VIRTUAL_DEVICE_UUID}"
-    rf"|{_SONOS_RINCON_ID}"
-    rf"|{_UUID_PREFIXED_DEVICE_ID}"
-    rf"|{_OTHER_VENDOR_ALPHANUMERIC_DEVICE_ID})$",
-    re.IGNORECASE,
-)
+type Device = DlnaDevice | VirtualDlnaDevice
 
 
-def is_valid_device_uuid(uuid: str | None) -> bool:
-    return uuid is not None and DEVICE_ID_PATTERN.match(uuid) is not None
-
-
-def require_valid_uuid(uuid: str | None) -> None:
-    if not is_valid_device_uuid(uuid):
+def _device_id_or_400(raw: str | None) -> DeviceId:
+    device_id = None if raw is None else parse_device_id(raw)
+    if device_id is None:
         raise HTTPException(status_code=400, detail="Invalid UUID format")
+    return device_id
 
 
-async def device_or_404(uuid: str) -> DlnaDevice | VirtualDlnaDevice:
-    device = await get_device_by_uuid(uuid)
+async def _device_or_404(device_id: DeviceId) -> Device:
+    device = await get_device_by_uuid(device_id)
     if device is None:
-        raise HTTPException(404, f"device not found {uuid}")
+        raise HTTPException(404, f"device not found {device_id}")
     return device
+
+
+def target_id(raw: Annotated[str | None, Header(alias="x-plex-target-client-identifier")] = None) -> DeviceId:
+    return _device_id_or_400(raw)
+
+
+TargetId = Annotated[DeviceId, Depends(target_id)]
+
+
+async def host_learning_target_id(device_id: TargetId, request: Request) -> DeviceId:
+    await guess_host_ip(request)
+    return device_id
+
+
+HostLearningTargetId = Annotated[DeviceId, Depends(host_learning_target_id)]
+
+
+async def target_device(device_id: TargetId) -> Device:
+    return await _device_or_404(device_id)
+
+
+Target = Annotated[Device, Depends(target_device)]
+
+
+async def host_learning_target_device(device_id: HostLearningTargetId) -> Device:
+    return await _device_or_404(device_id)
+
+
+HostLearningTarget = Annotated[Device, Depends(host_learning_target_device)]
+
+MediaTypeQuery = Annotated[MediaType, Query(alias="type"), BeforeValidator(parse_media_type)]
+
+
+async def music_target(device_id: TargetId, media_type: MediaTypeQuery = MediaType.MUSIC) -> Device | None:
+    if media_type is not MediaType.MUSIC:
+        return None
+    return await _device_or_404(device_id)
+
+
+MusicTarget = Annotated[Device | None, Depends(music_target)]
+
+
+def callback_device_id(uuid: str) -> DeviceId:
+    return _device_id_or_400(uuid)
+
+
+CallbackDeviceId = Annotated[DeviceId, Depends(callback_device_id)]
+
+
+def virtual_device_id(virtual_uuid: str) -> DeviceId:
+    return _device_id_or_400(virtual_uuid)
+
+
+VirtualDeviceIdPath = Annotated[DeviceId, Depends(virtual_device_id)]
+
+
+async def device_for_raw_id(raw: str) -> Device:
+    return await _device_or_404(_device_id_or_400(raw))
+
+
+def client_id(raw: Annotated[str | None, Header(alias="x-plex-client-identifier")] = None) -> ClientId | None:
+    return parse_client_id(raw)
+
+
+OptionalClientId = Annotated[ClientId | None, Depends(client_id)]
+
+
+def required_client_id(client: OptionalClientId) -> ClientId:
+    if client is None:
+        raise HTTPException(400, "missing client identifier")
+    return client
+
+
+RequiredClientId = Annotated[ClientId, Depends(required_client_id)]
+
+
+def polling_client_id(
+    header: OptionalClientId,
+    query: Annotated[str | None, Query(alias="X-Plex-Client-Identifier")] = None,
+) -> ClientId | None:
+    return header or parse_client_id(query)
+
+
+PollingClientId = Annotated[ClientId | None, Depends(polling_client_id)]
+
+
+def client_host(request: Request) -> str:
+    if request.client is None:
+        raise HTTPException(400, "missing client address")
+    return request.client.host
+
+
+ClientHost = Annotated[str, Depends(client_host)]
+
+PlexServerQuery = Annotated[PlexServer, Query()]
+
+
+def complete_plex_server(request: Request) -> PlexServer | None:
+    try:
+        return PlexServer.model_validate(request.query_params)
+    except ValidationError:
+        return None
+
+
+CompletePlexServerQuery = Annotated[PlexServer | None, Depends(complete_plex_server)]
+CommandId = Annotated[int, Query(alias="commandID", ge=0)]

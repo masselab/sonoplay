@@ -1,11 +1,13 @@
 import asyncio
 from collections.abc import Iterable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import json
 import logging
 from typing import TypedDict
 import uuid
 
+from sonoplay.core.host_ip import host_ip_source
+from sonoplay.core.ids import DeviceId
 from sonoplay.core.tasks import spawn
 from sonoplay.dlna.device_events import announce_device_disconnected
 from sonoplay.dlna.dlna_device import DlnaDevice
@@ -56,14 +58,8 @@ class VirtualDeviceError(Exception):
     pass
 
 
-class CapabilityMismatchError(VirtualDeviceError):
-    def __init__(self, message: str, offending_members: list[str] | None = None):
-        super().__init__(message)
-        self.offending_members = offending_members or []
-
-
 class UnknownMemberError(VirtualDeviceError):
-    def __init__(self, member_uuid: str):
+    def __init__(self, member_uuid: DeviceId):
         super().__init__(f"Unknown member device {member_uuid}")
         self.member_uuid = member_uuid
 
@@ -87,7 +83,7 @@ async def _ensure_virtual_runtime(device: VirtualDlnaDevice) -> None:
     if adapter is None:
         adapter = await adapter_by_device(device)
         adapter.start_plex_tv_notify()
-    if settings.host_ip not in (None, "0.0.0.0"):
+    if host_ip_source.current() is not None:
         spawn(adapter.update_plex_tv_connection(), name=f"plex.tv connection {device.name}")
 
     existing_gdm = _virtual_gdm_sessions.get(device.uuid)
@@ -147,11 +143,24 @@ async def get_virtual_device_by_uuid(uuid_value: str) -> VirtualDlnaDevice | Non
     return device
 
 
-async def _resolve_physical_members(member_uuids: Iterable[str]) -> list["DlnaDevice"]:
+@dataclass(frozen=True)
+class RenameVirtualDevice:
+    name: str
+
+
+@dataclass(frozen=True)
+class ReplaceVirtualDeviceMembers:
+    member_uuids: tuple[DeviceId, ...]
+    name: str | None = None
+
+
+type VirtualDeviceUpdate = RenameVirtualDevice | ReplaceVirtualDeviceMembers
+
+
+async def _resolve_physical_members(member_uuids: Iterable[DeviceId]) -> list["DlnaDevice"]:
     resolved: list[DlnaDevice] = []
-    unique_requested_in_order = list(dict.fromkeys(member_uuids))
     by_uuid = {device.uuid: device for device in physical_devices}
-    for member_uuid in unique_requested_in_order:
+    for member_uuid in member_uuids:
         device = by_uuid.get(member_uuid)
         if device is None:
             raise UnknownMemberError(member_uuid)
@@ -163,9 +172,6 @@ async def _resolve_physical_members(member_uuids: Iterable[str]) -> list["DlnaDe
 def _build_definition(
     name: str, member_devices: list["DlnaDevice"], existing_uuid: str | None = None
 ) -> VirtualDeviceDefinition:
-    if not member_devices:
-        raise VirtualDeviceError("Virtual device must include at least one member")
-
     first_member = member_devices[0]
     member_signatures = {device.uuid: capability_signature(device) for device in member_devices}
     member_capabilities: dict[str, MemberCapabilityDict] = {
@@ -179,7 +185,7 @@ def _build_definition(
     }
     metadata: VirtualDeviceMetadataDict = {
         "model": f"{name} (Virtual Group)",
-        "ip": settings.host_ip or "virtual",
+        "ip": host_ip_source.current() or "virtual",
         "services": sorted(first_member.services.keys()),
         "volume": volume_meta(first_member),
         "members_snapshot": {device.uuid: member_snapshot(device) for device in member_devices},
@@ -198,7 +204,7 @@ def _build_definition(
     )
 
 
-async def create_virtual_device(name: str, member_uuids: list[str]) -> VirtualDeviceSummaryDict:
+async def create_virtual_device(name: str, member_uuids: Iterable[DeviceId]) -> VirtualDeviceSummaryDict:
     async with _registry_lock:
         member_devices = await _resolve_physical_members(member_uuids)
         definition = _build_definition(name, member_devices)
@@ -210,30 +216,27 @@ async def create_virtual_device(name: str, member_uuids: list[str]) -> VirtualDe
     return await device.summary()
 
 
-async def update_virtual_device(
-    uuid_value: str, *, name: str | None = None, member_uuids: list[str] | None = None
-) -> VirtualDeviceSummaryDict:
+async def update_virtual_device(uuid_value: DeviceId, update: VirtualDeviceUpdate) -> VirtualDeviceSummaryDict:
     async with _registry_lock:
         device = _virtual_devices.get(uuid_value)
         if device is None:
             raise VirtualDeviceError(f"Virtual device {uuid_value} not found")
 
         current_definition = device.definition
-        new_name = name or current_definition.name
-
-        is_rename_keeping_membership_and_metadata = member_uuids is None
-        if is_rename_keeping_membership_and_metadata:
-            definition = replace(
-                current_definition,
-                name=new_name,
-                member_uuids=list(current_definition.member_uuids),
-                metadata=current_definition.metadata.copy(),
-                member_capabilities=dict(current_definition.member_capabilities),
-                updated_at=now_iso(),
-            )
-        else:
-            member_devices = await _resolve_physical_members(member_uuids)
-            definition = _build_definition(new_name, member_devices, existing_uuid=uuid_value)
+        match update:
+            case RenameVirtualDevice(name=name):
+                definition = replace(
+                    current_definition,
+                    name=name,
+                    member_uuids=list(current_definition.member_uuids),
+                    metadata=current_definition.metadata.copy(),
+                    member_capabilities=dict(current_definition.member_capabilities),
+                    updated_at=now_iso(),
+                )
+            case ReplaceVirtualDeviceMembers(member_uuids=member_uuids, name=name):
+                member_devices = await _resolve_physical_members(member_uuids)
+                new_name = current_definition.name if name is None else name
+                definition = _build_definition(new_name, member_devices, existing_uuid=uuid_value)
 
         device.update_definition(definition)
         await device.refresh_member_snapshot()
@@ -243,7 +246,7 @@ async def update_virtual_device(
     return await device.summary()
 
 
-async def delete_virtual_device(uuid_value: str) -> None:
+async def delete_virtual_device(uuid_value: DeviceId) -> None:
     async with _registry_lock:
         device = _virtual_devices.pop(uuid_value, None)
         if device is None:

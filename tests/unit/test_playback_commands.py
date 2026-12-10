@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from sonoplay.core.ids import PlexKey
 from sonoplay.dlna.transport_state import TransportState
 from sonoplay.plex.adapters import PlexDlnaAdapter
 from sonoplay.settings import Settings
@@ -74,7 +75,7 @@ async def test_skip_to_a_track_outside_the_loaded_queue_keeps_playing_the_curren
 ) -> None:
     adapter.queue.select_track_key = AsyncMock(return_value=False)
 
-    await adapter.skip_to_track("/library/metadata/999")
+    await adapter.skip_to_track(PlexKey("/library/metadata/999"))
 
     adapter.play_selected_queue_item.assert_not_awaited()
     adapter.state.update.assert_not_called()

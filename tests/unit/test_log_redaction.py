@@ -11,16 +11,16 @@ def test_debug_output_redacts_plex_tokens_in_urls_mappings_and_tracebacks():
 
         sys.path.insert(0, "src")
 
-        from sonoplay.core.logging import apply_log_level, configure_logging
+        from sonoplay.core.logging import LogLevel, apply_log_level, configure_logging, parse_log_level
 
-        configure_logging("DEBUG")
+        configure_logging(LogLevel.DEBUG)
         access = logging.getLogger("uvicorn.access")
         output = io.StringIO()
         handler = logging.StreamHandler(output)
         handler.setFormatter(logging.Formatter("access: %(message)s"))
         access.addHandler(handler)
         access.setLevel(logging.INFO)
-        apply_log_level(" debug ")
+        apply_log_level(parse_log_level(" debug "))
 
         logging.debug("queue http://plex.example/queue?X-Plex-Token=%s&other=1", "queue-token")
         logging.debug("params: %s", {"X-Plex-Token": "mapping-token"})

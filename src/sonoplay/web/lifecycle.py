@@ -7,10 +7,11 @@ from typing import override
 import aiohttp
 from fastapi import Request
 
+from sonoplay.core.host_ip import host_ip_source
 from sonoplay.core.http import close_http_session, http_session, open_http_session
 from sonoplay.core.logging import apply_log_level
 from sonoplay.core.tasks import cancel_background_tasks, spawn
-from sonoplay.dlna.discover import DlnaDiscover, ensure_host_ip
+from sonoplay.dlna.discover import DlnaDiscover
 from sonoplay.dlna.dlna_device import (
     DlnaDevice,
     NotARendererError,
@@ -119,20 +120,9 @@ async def _answers_at_its_location(device: DlnaDevice) -> bool:
 dlna_discover = DlnaDiscover(on_new_dlna_device)
 
 
-def _is_loopback(host: str) -> bool:
-    return host.startswith("127.") or host == "0.0.0.0"
-
-
 async def guess_host_ip(request: Request) -> None:
-    if settings.host_ip not in (None, "0.0.0.0"):
+    if not host_ip_source.learn_from_request(request):
         return
-    host = request.url.hostname or ""
-    if _is_loopback(host):
-        host = request.client.host if request.client else ""
-        if not host or _is_loopback(host):
-            return
-    settings.host_ip = host
-    logger.info("guessed host ip %s", settings.host_ip)
     for device in [*devices, *list_virtual_devices()]:
         adapter = await adapter_by_device(device)
         spawn(adapter.update_plex_tv_connection(), name=f"plex.tv connection {device.name}")
@@ -153,7 +143,7 @@ async def on_startup() -> None:
     apply_stored_audio_settings()
     timeout = aiohttp.ClientTimeout(total=settings.http_timeout_default, connect=settings.http_timeout_connect)
     open_http_session(timeout)
-    ensure_host_ip()
+    host_ip_source.current()
     await dlna_discover.discover()
     spawn(sub_man.start(), name="plex subscriber notify")
     await sub_man.start_cleanup_task()

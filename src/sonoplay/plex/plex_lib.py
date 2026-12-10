@@ -1,8 +1,10 @@
-from typing import TYPE_CHECKING, TypedDict
+from __future__ import annotations
 
-from starlette.datastructures import QueryParams
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Self
 
 from sonoplay.plex.play_queue import PlayQueue
+from sonoplay.plex.server import PlexServer
 from sonoplay.settings import settings
 
 if TYPE_CHECKING:
@@ -10,79 +12,70 @@ if TYPE_CHECKING:
     from sonoplay.dlna.virtual.devices import VirtualDlnaDevice
 
 
-class PlexLibInfoDict(TypedDict):
-    protocol: str
-    address: str
-    port: int | str
-    machineIdentifier: str
+class NotConnectedToPlexServerError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class PlexConnection:
+    server: PlexServer
+    base_url: str
+
+    @classmethod
+    def to(cls, server: PlexServer) -> Self:
+        advertised = f"{server.protocol}://{server.address}:{server.port}"
+        overridden = None if settings.pms_address is None else f"http://{settings.pms_address}:{server.port}"
+        return cls(server=server, base_url=advertised if overridden is None else overridden)
 
 
 class PlexLib:
-    def __init__(self) -> None:
-        self.protocol: str = ""
-        self.address: str = ""
-        self.port: int | str = ""
-        self.token: str = ""
-        self.machine_id: str = ""
-        self.client_identifier: str = ""
-        self.device: DlnaDevice | VirtualDlnaDevice | None = None
+    def __init__(self, device: DlnaDevice | VirtualDlnaDevice) -> None:
+        self.device = device
+        self.client_identifier: str = device.uuid
+        self.connection: PlexConnection | None = None
+
+    @property
+    def server(self) -> PlexServer | None:
+        return None if self.connection is None else self.connection.server
+
+    def connect(self, server: PlexServer) -> None:
+        self.connection = PlexConnection.to(server)
+        if server.client_identifier is not None:
+            self.client_identifier = server.client_identifier
+
+    def connected(self) -> PlexConnection:
+        if self.connection is None:
+            raise NotConnectedToPlexServerError(f"{self.device.name} has not received a Plex server yet")
+        return self.connection
+
+    def connected_server(self) -> PlexServer:
+        return self.connected().server
 
     def build_url(self, resource: str, token: bool = True) -> str:
-        if settings.pms_address:
-            url = f"http://{settings.pms_address}:{self.port}{resource}"
-        else:
-            url = f"{self.protocol}://{self.address}:{self.port}{resource}"
+        connection = self.connected()
+        url = f"{connection.base_url}{resource}"
         if token:
-            if "?" in resource:
-                url += f"&X-Plex-Token={self.token}"
-            else:
-                url += f"?X-Plex-Token={self.token}"
+            separator = "&" if "?" in resource else "?"
+            url += f"{separator}X-Plex-Token={connection.server.token}"
         return url
-
-    def update(self, query: QueryParams | None) -> None:
-        if query is None:
-            return
-        self.protocol = query.get("protocol", self.protocol)
-        self.address = query.get("address", self.address)
-        port_raw = query.get("port")
-        if port_raw is not None:
-            self.port = int(port_raw)
-        elif self.port != "":
-            self.port = int(self.port)
-        self.token = query.get("token", self.token)
-        self.machine_id = query.get("machineIdentifier", self.machine_id)
-        self.client_identifier = query.get("clientIdentifier", self.client_identifier)
 
     def request_headers(self, *, accept_json: bool = False) -> dict[str, str]:
         device = self.device
-        descriptor = (
-            settings.client_model
-            or (device.model if device else None)
-            or (device.name if device else None)
-            or settings.product
-        )
+        descriptor = settings.client_model or device.model or device.name or settings.product
         candidates: dict[str, str | None] = {
             "Accept": "application/json" if accept_json else None,
-            "X-Plex-Client-Identifier": self.client_identifier or (device.uuid if device else None) or self.machine_id,
+            "X-Plex-Client-Identifier": self.client_identifier,
             "X-Plex-Product": settings.product,
             "X-Plex-Version": settings.version,
             "X-Plex-Platform": settings.platform,
             "X-Plex-Platform-Version": settings.platform_version,
-            "X-Plex-Device-Name": (device.name if device else None) or settings.client_device_name or settings.product,
+            "X-Plex-Device-Name": device.name or settings.client_device_name or settings.product,
             "X-Plex-Device": settings.client_device or descriptor,
             "X-Plex-Model": descriptor,
             "X-Plex-Client-Profile-Name": settings.client_profile,
             "X-Plex-Provides": "player,pubsub-player",
         }
         return {name: value for name, value in candidates.items() if value}
-
-    def get_info(self) -> PlexLibInfoDict:
-        return {
-            "protocol": self.protocol,
-            "address": self.address,
-            "port": self.port,
-            "machineIdentifier": self.machine_id,
-        }
 
     def get_queue(self, container_key: str) -> PlayQueue:
         return PlayQueue(container_key, self)

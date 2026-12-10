@@ -206,23 +206,8 @@ class JSONDataStore:
             "steps": dict(stored.get("steps", DEFAULT_ONBOARDING_STATE["steps"])),
         }
 
-    def set_onboarding_state(
-        self,
-        *,
-        completed: bool | None = None,
-        steps: JsonObject | None = None,
-        completed_at: str | None = None,
-    ) -> None:
-        def mutator(meta: MetaRecordDict) -> None:
-            onboarding = meta.setdefault("onboarding", StoredOnboardingDict())
-            if completed is not None:
-                onboarding["completed"] = completed
-            if steps is not None:
-                onboarding["steps"] = dict(steps)
-            if completed_at is not None:
-                onboarding["completed_at"] = completed_at
-
-        self._mutate_meta(mutator)
+    def update_onboarding_state(self, changes: StoredOnboardingDict) -> None:
+        self._mutate_meta(lambda meta: meta.setdefault("onboarding", StoredOnboardingDict()).update(changes))
 
     def get_audio_settings(self) -> AudioSettingsDict:
         stored = self._settings.load_meta().get("audio_settings", StoredAudioSettingsDict())
@@ -231,17 +216,5 @@ class JSONDataStore:
             "sample_rate_hz": stored.get("sample_rate_hz", self._settings.audio_transcode_max_sample_rate_hz),
         }
 
-    def set_audio_settings(
-        self,
-        *,
-        bitrate_kbps: int | None = None,
-        sample_rate_hz: int | None = None,
-    ) -> None:
-        def mutator(meta: MetaRecordDict) -> None:
-            audio = meta.setdefault("audio_settings", StoredAudioSettingsDict())
-            if bitrate_kbps is not None:
-                audio["bitrate_kbps"] = bitrate_kbps if bitrate_kbps > 0 else None
-            if sample_rate_hz is not None:
-                audio["sample_rate_hz"] = sample_rate_hz if sample_rate_hz > 0 else None
-
-        self._mutate_meta(mutator)
+    def update_audio_settings(self, changes: StoredAudioSettingsDict) -> None:
+        self._mutate_meta(lambda meta: meta.setdefault("audio_settings", StoredAudioSettingsDict()).update(changes))

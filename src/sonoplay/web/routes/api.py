@@ -2,16 +2,17 @@ from collections.abc import Generator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 import logging
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 
 from sonoplay.dlna.dlna_device import DlnaDevice, devices
 from sonoplay.dlna.virtual.devices import VirtualDeviceSummaryDict
 from sonoplay.dlna.virtual.registry import (
-    CapabilityMismatchError,
     UnknownMemberError,
     VirtualDeviceError,
+    VirtualDeviceUpdate,
     create_virtual_device,
     delete_virtual_device,
     list_physical_device_snapshots,
@@ -34,15 +35,17 @@ from sonoplay.web.schemas import (
     AudioSettingsResponseDict,
     AudioSettingsUpdate,
     AudioSettingsUpdateResponseDict,
-    HealthResponseDict,
+    DeviceCounts,
+    ErrorMessage,
+    HealthResponse,
     OnboardingApiResponseDict,
     OnboardingStateUpdate,
-    PlexClientInfoDict,
+    UnknownMemberDetail,
     VirtualDeviceCreatePayload,
     VirtualDevicesResponseDict,
     VirtualDeviceUpdatePayload,
 )
-from sonoplay.web.validation import require_valid_uuid
+from sonoplay.web.validation import VirtualDeviceIdPath
 
 router = APIRouter()
 
@@ -54,41 +57,24 @@ def _count_user_configured_devices() -> int:
 
 
 @router.get("/health")
-async def health() -> HealthResponseDict:
-    virtual_devs = list_virtual_devices()
-    return {
-        "status": "ok",
-        "uptime_seconds": uptime_seconds(),
-        "devices": {"physical": len(devices), "virtual": len(virtual_devs)},
-        "subscribers": sum(len(subs) for subs in sub_man.subscribers.values()),
-        "version": VERSION,
-    }
+async def health() -> HealthResponse:
+    return HealthResponse(
+        uptime_seconds=uptime_seconds(),
+        devices=DeviceCounts(physical=len(devices), virtual=len(list_virtual_devices())),
+        subscribers=sum(len(subs) for subs in sub_man.subscribers.values()),
+        version=VERSION,
+    )
 
 
 @contextmanager
 def _virtual_device_errors() -> Generator[None]:
     try:
         yield
-    except CapabilityMismatchError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "type": "capability_mismatch",
-                "message": str(exc),
-                "offending_members": exc.offending_members,
-            },
-        ) from exc
     except UnknownMemberError as exc:
-        raise HTTPException(
-            status_code=404,
-            detail={
-                "type": "unknown_member",
-                "message": str(exc),
-                "member_uuid": exc.member_uuid,
-            },
-        ) from exc
+        detail = UnknownMemberDetail(message=str(exc), member_uuid=exc.member_uuid)
+        raise HTTPException(status_code=404, detail=detail.model_dump()) from exc
     except VirtualDeviceError as exc:
-        raise HTTPException(status_code=400, detail={"message": str(exc)}) from exc
+        raise HTTPException(status_code=400, detail=ErrorMessage(message=str(exc)).model_dump()) from exc
 
 
 @router.get("/api/virtual-devices")
@@ -127,13 +113,9 @@ async def api_get_onboarding_state() -> OnboardingApiResponseDict:
 @router.post("/api/onboarding")
 async def api_update_onboarding_state(payload: OnboardingStateUpdate) -> OnboardingApiResponseDict:
     if not settings.enable_onboarding_wizard:
-        raise HTTPException(status_code=400, detail={"message": "Onboarding wizard disabled"})
+        raise HTTPException(status_code=400, detail=ErrorMessage(message="Onboarding wizard disabled").model_dump())
 
-    settings.datastore.set_onboarding_state(
-        completed=payload.completed,
-        steps=payload.steps,
-        completed_at=datetime.now(UTC).isoformat() if payload.completed is True else None,
-    )
+    settings.datastore.update_onboarding_state(payload.changes(datetime.now(UTC)))
     return _onboarding_response()
 
 
@@ -170,7 +152,7 @@ async def api_get_audio_settings() -> AudioSettingsResponseDict:
 
 @router.post("/api/audio-settings")
 async def api_update_audio_settings(payload: AudioSettingsUpdate) -> AudioSettingsUpdateResponseDict:
-    settings.datastore.set_audio_settings(bitrate_kbps=payload.bitrate_kbps, sample_rate_hz=payload.sample_rate_hz)
+    settings.datastore.update_audio_settings(payload.changes())
 
     apply_stored_audio_settings()
     stored = settings.datastore.get_audio_settings()
@@ -189,18 +171,23 @@ async def api_create_virtual_device(payload: VirtualDeviceCreatePayload) -> Virt
         return summary
 
 
+def virtual_device_update(payload: VirtualDeviceUpdatePayload) -> VirtualDeviceUpdate:
+    command = payload.command()
+    if command is None:
+        raise HTTPException(status_code=400, detail=ErrorMessage(message="No changes supplied").model_dump())
+    return command
+
+
 @router.put("/api/virtual-devices/{virtual_uuid}")
-async def api_update_virtual_device(virtual_uuid: str, payload: VirtualDeviceUpdatePayload) -> VirtualDeviceSummaryDict:
-    require_valid_uuid(virtual_uuid)
-    if payload.name is None and payload.member_uuids is None:
-        raise HTTPException(status_code=400, detail={"message": "No changes supplied"})
+async def api_update_virtual_device(
+    virtual_uuid: VirtualDeviceIdPath, update: Annotated[VirtualDeviceUpdate, Depends(virtual_device_update)]
+) -> VirtualDeviceSummaryDict:
     with _virtual_device_errors():
-        return await update_virtual_device(virtual_uuid, name=payload.name, member_uuids=payload.member_uuids)
+        return await update_virtual_device(virtual_uuid, update)
 
 
 @router.delete("/api/virtual-devices/{virtual_uuid}", status_code=204)
-async def api_delete_virtual_device(virtual_uuid: str) -> Response:
-    require_valid_uuid(virtual_uuid)
+async def api_delete_virtual_device(virtual_uuid: VirtualDeviceIdPath) -> Response:
     with _virtual_device_errors():
         await delete_virtual_device(virtual_uuid)
         logger.info("Virtual device deleted: %s", virtual_uuid)
@@ -212,11 +199,6 @@ async def _device_entry(d: DlnaDevice) -> ApiDeviceEntryDict:
     stats = adapter.stats_snapshot()
     lib = adapter.plex_lib
     track = adapter.current_track_info
-    plex_client: PlexClientInfoDict | None = (
-        {"protocol": lib.protocol, "address": lib.address, "port": lib.port, "machine_id": lib.machine_id}
-        if lib and lib.address
-        else None
-    )
     entry: ApiDeviceEntryDict = {
         "uuid": d.uuid,
         "name": d.name,
@@ -227,10 +209,10 @@ async def _device_entry(d: DlnaDevice) -> ApiDeviceEntryDict:
         "play_count": stats["play_count"],
         "play_duration_ms": stats["play_duration_ms"],
         "current_session_ms": stats["current_session_ms"],
-        "elapsed_ms": adapter.state.elapsed or 0,
+        "elapsed_ms": adapter.state.elapsed,
         "current_track": now_playing_track(track, lib) if track else None,
         "artwork_urls": track_artwork_urls(track, lib) if track else [],
-        "plex_client": plex_client,
+        "plex_client": None if lib.server is None else lib.server.client_info(),
     }
     if not entry["binded"]:
         with suppress(Exception):

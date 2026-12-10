@@ -3,37 +3,27 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 import xml.etree.ElementTree as ET
 
+from plex_factories import make_plex_lib, make_plex_server
 import pytest
 
 from sonoplay.plex.models import PlexTrack
 import sonoplay.plex.play_queue as play_queue_mod
 from sonoplay.plex.play_queue import PlayQueue
+import sonoplay.plex.plex_lib as plex_lib_mod
 
 
 @pytest.fixture(autouse=True)
 def _without_pms_address_override(monkeypatch):
     monkeypatch.setattr(play_queue_mod, "settings", SimpleNamespace(pms_address=None))
+    monkeypatch.setattr(plex_lib_mod, "settings", SimpleNamespace(pms_address=None))
 
 
 def _make_queue(plex_lib=None):
-    return PlayQueue(container_key="/playQueues/1", plex_lib=plex_lib)
+    return PlayQueue(container_key="/playQueues/1", plex_lib=plex_lib or make_plex_lib())
 
 
-def _make_plex_lib(protocol="http", address="192.168.1.50", port="32400", token="secret-token"):
-    lib = SimpleNamespace(protocol=protocol, address=address, port=port, token=token)
-
-    def build_url(resource: str, token: bool = True) -> str:
-        if play_queue_mod.settings.pms_address:
-            url = f"http://{play_queue_mod.settings.pms_address}:{lib.port}{resource}"
-        else:
-            url = f"{lib.protocol}://{lib.address}:{lib.port}{resource}"
-        if token:
-            sep = "&" if "?" in resource else "?"
-            url += f"{sep}X-Plex-Token={lib.token}"
-        return url
-
-    lib.build_url = build_url
-    return lib
+def _make_plex_lib(**server_fields):
+    return make_plex_lib(make_plex_server(**server_fields))
 
 
 def _track(**overrides):
@@ -136,28 +126,14 @@ def test_metadata_album_art_uses_absolute_url_as_is():
         assert _extract_album_art_uri(metadata) == url
 
 
-def test_metadata_album_art_omitted_when_missing_or_incomplete_plex_lib():
+def test_metadata_album_art_omitted_when_track_has_no_artwork():
     queue = _make_queue(plex_lib=_make_plex_lib())
     assert "<upnp:albumArtURI>" not in queue.metadata_for_track(_track(), "http://host/s.flac")
 
-    queue_no_lib = _make_queue(plex_lib=None)
-    assert "<upnp:albumArtURI>" not in queue_no_lib.metadata_for_track(
-        _track(thumb="/library/metadata/1/thumb/10"), "http://host/s.flac"
-    )
 
-    for incomplete in (
-        _make_plex_lib(protocol="", address="192.168.1.50"),
-        _make_plex_lib(protocol="http", address=""),
-    ):
-        q = _make_queue(plex_lib=incomplete)
-        meta = q.metadata_for_track(_track(thumb="/library/metadata/1/thumb/10"), "http://host/s.flac")
-        assert "<upnp:albumArtURI>" not in meta
-        assert "://:" not in meta
-
-
-def test_metadata_album_art_uses_pms_address_override_even_if_lib_host_empty(monkeypatch):
-    monkeypatch.setattr(play_queue_mod.settings, "pms_address", "10.0.0.5")
-    queue = _make_queue(plex_lib=_make_plex_lib(protocol="", address="", port="32400", token="tok"))
+def test_metadata_album_art_uses_pms_address_override_instead_of_the_reported_address(monkeypatch):
+    monkeypatch.setattr(plex_lib_mod.settings, "pms_address", "10.0.0.5")
+    queue = _make_queue(plex_lib=_make_plex_lib(address="172.17.0.2", port=32400, token="tok"))
     track = _track(thumb="/library/metadata/1/thumb/10")
     metadata = queue.metadata_for_track(track, "http://host/s.flac")
     assert _extract_album_art_uri(metadata) == ("http://10.0.0.5:32400/library/metadata/1/thumb/10?X-Plex-Token=tok")

@@ -28,6 +28,7 @@ from sonoplay.plex import pin_login
 from sonoplay.plex.adapters import PlexDlnaAdapter, adapter_by_device
 from sonoplay.plex.now_playing import NowPlayingTrackDict, now_playing_track
 from sonoplay.plex.now_playing import artwork_urls as track_artwork_urls
+from sonoplay.plex.server import PlexClientInfoDict
 from sonoplay.settings import settings
 from sonoplay.settings.datastore import DeviceStatus
 
@@ -55,13 +56,6 @@ class MemberDetailDict(TypedDict):
     play_duration_ms: int
     current_session_ms: int
     capabilities_hash: str | None
-
-
-class PlexClientInfoDict(TypedDict):
-    protocol: str | None
-    address: str | None
-    port: int | str | None
-    machine_id: str | None
 
 
 class VirtualDeviceSummaryDict(TypedDict):
@@ -629,12 +623,5 @@ def _raise_last_member_failure(results: list[None | BaseException]) -> None:
 
 
 def _plex_client_info(adapter: PlexDlnaAdapter) -> PlexClientInfoDict | None:
-    plex_lib = adapter.plex_lib
-    if not plex_lib.address:
-        return None
-    return PlexClientInfoDict(
-        protocol=plex_lib.protocol,
-        address=plex_lib.address,
-        port=plex_lib.port,
-        machine_id=plex_lib.machine_id,
-    )
+    server = adapter.plex_lib.server
+    return None if server is None else server.client_info()

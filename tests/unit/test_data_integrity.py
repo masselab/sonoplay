@@ -72,7 +72,7 @@ async def test_rename_keeps_heterogeneous_volume_data(isolated_registry: Path) -
     device = VirtualDlnaDevice(_heterogeneous_definition())
     registry._virtual_devices[device.uuid] = device
 
-    await registry.update_virtual_device(device.uuid, name="Downstairs")
+    await registry.update_virtual_device(device.uuid, registry.RenameVirtualDevice("Downstairs"))
 
     [stored] = _stored_json(isolated_registry)
     assert stored["name"] == "Downstairs"

@@ -6,7 +6,7 @@ from html import escape as xml_escape
 import logging
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 
 from sonoplay.core.ids import PLEX_KEY_PATTERN, ClientId, DeviceId, PlexKey
@@ -15,6 +15,7 @@ from sonoplay.dlna.dlna_device import DlnaDevice
 from sonoplay.plex.adapters import PlexDlnaAdapter, adapter_by_device
 from sonoplay.plex.companion import MediaType, RepeatMode
 from sonoplay.plex.headers import timeline_poll_headers
+from sonoplay.plex.play_queue import PlayQueueKey, parse_play_queue_key
 from sonoplay.plex.server import PlexProtocol, TcpPort
 from sonoplay.plex.subscribe import TIMELINE_STOPPED, format_timeline_state, sub_man, with_command_id
 from sonoplay.settings import settings
@@ -49,6 +50,13 @@ OffsetMs = Annotated[int, Query(ge=0)]
 Volume = Annotated[int, Query(ge=0, le=100)]
 
 
+def play_queue_key(raw: Annotated[str, Query(alias="containerKey")]) -> PlayQueueKey:
+    key = parse_play_queue_key(raw)
+    if key is None:
+        raise HTTPException(422, "containerKey is not a /playQueues/<id> key")
+    return key
+
+
 def _register_command(target: DeviceId, client: ClientId | None, command_id: int) -> None:
     if client is not None:
         sub_man.update_command_id(target, client, command_id)
@@ -71,7 +79,7 @@ async def _music_command(
 @router.get("/player/playback/playMedia")
 async def play_media(
     command_id: CommandId,
-    containerKey: str,
+    container_key: Annotated[PlayQueueKey, Depends(play_queue_key)],
     key: PlexKeyQuery,
     target: HostLearningTargetId,
     device: HostLearningTarget,
@@ -84,7 +92,7 @@ async def play_media(
     _register_command(target, client, command_id)
     adapter = await adapter_by_device(device)
     if media_type is MediaType.MUSIC:
-        await adapter.play_media(containerKey, server, offset=offset, paused=paused)
+        await adapter.play_media(container_key, server, offset=offset, paused=paused)
     else:
         adapter.plex_lib.connect(server)
         await adapter.stop()
@@ -205,10 +213,8 @@ async def _timeline_message(device: Device, adapter: PlexDlnaAdapter) -> str:
             await asyncio.sleep(settings.plex_notify_interval)
         if (msg := await sub_man.msg_for_device(device)) is not None:
             return msg
-    state = await adapter.get_state() if adapter.queue is not None else None
-    if state and state.get("state") is not None:
-        return format_timeline_state(state)
-    return TIMELINE_STOPPED
+    state = await adapter.get_state()
+    return TIMELINE_STOPPED if state is None else format_timeline_state(state)
 
 
 @router.get("/player/timeline/poll")

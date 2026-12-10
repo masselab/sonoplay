@@ -1,4 +1,12 @@
-from pydantic import BaseModel, ConfigDict, Field
+from dataclasses import dataclass
+import math
+from typing import Annotated
+
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, JsonValue, TypeAdapter
+
+UNLIMITED = math.inf
+
+type QueueSize = int | float
 
 
 class PlexModel(BaseModel):
@@ -14,13 +22,44 @@ class PlexMedia(PlexModel):
     container: str | None = None
     bitrate: int | None = None
     audio_sample_rate: int | None = Field(default=None, alias="audioSampleRate")
-    parts: tuple[PlexPart, ...] = Field(default=(), alias="Part")
+    parts: list[PlexPart] = Field(default_factory=list[PlexPart], alias="Part")
+
+
+@dataclass(frozen=True)
+class TrackSource:
+    part_key: str | None
+    container: str
+    bitrate_kbps: int
+    sample_rate_hz: int
+
+
+NO_MEDIA = TrackSource(part_key=None, container="", bitrate_kbps=0, sample_rate_hz=0)
+
+_MEDIA_LIST = TypeAdapter(list[PlexMedia])
+
+
+def _source_of_first_media(raw_media: JsonValue) -> TrackSource:
+    media_list = _MEDIA_LIST.validate_python(raw_media, strict=True)
+    if not media_list:
+        return NO_MEDIA
+    media = media_list[0]
+    part = media.parts[0] if media.parts else None
+    return TrackSource(
+        part_key=None if part is None else part.key,
+        container=(part and part.container) or media.container or "",
+        bitrate_kbps=media.bitrate or 0,
+        sample_rate_hz=media.audio_sample_rate or 0,
+    )
+
+
+UNKNOWN_TITLE = "Unknown Title"
+UNKNOWN_ARTIST = "Unknown Artist"
 
 
 class PlexTrack(PlexModel):
     key: str
     rating_key: str = Field(alias="ratingKey")
-    play_queue_item_id: int | None = Field(default=None, alias="playQueueItemID")
+    play_queue_item_id: int = Field(alias="playQueueItemID")
     duration: int | None = None
     title: str | None = None
     artist: str | None = Field(default=None, alias="grandparentTitle")
@@ -33,16 +72,15 @@ class PlexTrack(PlexModel):
     album_thumb: str | None = Field(default=None, alias="parentThumb")
     artist_thumb: str | None = Field(default=None, alias="grandparentThumb")
     art: str | None = None
-    media: tuple[PlexMedia, ...] = Field(default=(), alias="Media")
+    source: Annotated[TrackSource, BeforeValidator(_source_of_first_media)] = Field(default=NO_MEDIA, alias="Media")
 
     @property
-    def first_media(self) -> PlexMedia | None:
-        return self.media[0] if self.media else None
+    def display_title(self) -> str:
+        return self.title or UNKNOWN_TITLE
 
     @property
-    def first_part(self) -> PlexPart | None:
-        media = self.first_media
-        return media.parts[0] if media is not None and media.parts else None
+    def display_artist(self) -> str:
+        return self.artist or UNKNOWN_ARTIST
 
     @property
     def artwork_path(self) -> str | None:
@@ -52,14 +90,27 @@ class PlexTrack(PlexModel):
         return None
 
 
+def _missing_or_zero_means_unlimited(total: JsonValue) -> JsonValue:
+    return total or UNLIMITED
+
+
+def _shuffle_allowed_when_limited(validated: dict[str, QueueSize]) -> bool:
+    return validated["total_count"] != UNLIMITED
+
+
 class PlexPlayQueuePage(PlexModel):
     play_queue_id: int = Field(alias="playQueueID")
     play_queue_version: int = Field(alias="playQueueVersion")
     selected_item_id: int = Field(alias="playQueueSelectedItemID")
     selected_item_offset: int = Field(alias="playQueueSelectedItemOffset")
-    total_count: int | None = Field(default=None, alias="playQueueTotalCount")
-    allow_shuffle: bool | None = Field(default=None, alias="allowShuffle", strict=False)
+    total_count: Annotated[QueueSize, BeforeValidator(_missing_or_zero_means_unlimited)] = Field(
+        default=UNLIMITED, alias="playQueueTotalCount"
+    )
+    allow_shuffle: bool = Field(default_factory=_shuffle_allowed_when_limited, alias="allowShuffle", strict=False)
     tracks: tuple[PlexTrack, ...] = Field(default=(), alias="Metadata")
+
+    def index_of_item(self, item_id: int) -> int | None:
+        return next((index for index, track in enumerate(self.tracks) if track.play_queue_item_id == item_id), None)
 
 
 class PlexPlayQueueResponse(PlexModel):

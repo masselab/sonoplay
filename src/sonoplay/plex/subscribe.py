@@ -13,7 +13,7 @@ from sonoplay.dlna.dlna_device import DlnaDevice, devices
 from sonoplay.dlna.registry import get_device_by_uuid
 from sonoplay.dlna.virtual.devices import VirtualDlnaDevice
 from sonoplay.dlna.virtual.registry import list_virtual_devices
-from sonoplay.plex.adapters import AdapterStateDict, adapter_by_device, adapters
+from sonoplay.plex.adapters import TimelineState, adapter_by_device, adapters
 from sonoplay.plex.headers import pms_header, subscriber_send_headers
 from sonoplay.plex.play_state import PlexPlayState
 from sonoplay.plex.server import PlexProtocol
@@ -54,13 +54,10 @@ def with_command_id(timeline: str, command_id: int) -> str:
     return timeline.replace("{command_id}", str(command_id))
 
 
-def format_timeline_state(state: AdapterStateDict) -> str:
-    payload = dict(state)
-    payload["itemType"] = "music"
-    filtered_state = {k: v for k, v in payload.items() if v is not None}
-    escaped_state = {k: html_escape(v) if isinstance(v, str) else v for k, v in filtered_state.items()}
+def format_timeline_state(state: TimelineState) -> str:
+    attributes = state.attributes().as_xml_attributes()
     return TIMELINE_PLAYING.format(
-        parameters=" ".join([f'{k}="{v}"' for k, v in escaped_state.items()]),
+        parameters=" ".join(f'{name}="{html_escape(str(value))}"' for name, value in attributes.items()),
         command_id="{command_id}",
     )
 
@@ -162,15 +159,14 @@ class SubscribeManager:
         subs = self.subscribers.setdefault(target_uuid, [])
         subs.append(Subscriber(client_uuid, host, port, self, protocol, command_id))
 
-    async def remove_subscriber(self, uuid: ClientId, target_uuid: DeviceId | None = None) -> None:
+    async def remove_subscriber(self, uuid: ClientId, target_uuid: DeviceId) -> None:
         logger.info("remove sub %s from %s", uuid, target_uuid)
-        for tu in [target_uuid] if target_uuid is not None else list(self.subscribers.keys()):
-            subs = self.subscribers.get(tu, [])
-            remove = next((s for s in subs if s.uuid == uuid), None)
-            if remove is not None:
-                subs.remove(remove)
-            if not subs:
-                self._stop_idle_dlna_subscription(tu, device=await get_device_by_uuid(tu))
+        subs = self.subscribers.get(target_uuid, [])
+        remove = next((s for s in subs if s.uuid == uuid), None)
+        if remove is not None:
+            subs.remove(remove)
+        if not subs:
+            self._stop_idle_dlna_subscription(target_uuid, device=await get_device_by_uuid(target_uuid))
 
     def stop(self) -> None:
         self.running = False
@@ -203,13 +199,13 @@ class SubscribeManager:
         if adapter.plex_state is None or (not force and last_state == adapter.plex_state == PlexPlayState.STOPPED):
             return
         self.last_server_notify_state[device.uuid] = adapter.plex_state
-        params = await adapter.get_pms_state()
-        if "state" not in params:
+        timeline = await adapter.get_state()
+        if timeline is None:
             return
-        params.update(pms_header(device))
+        params = timeline.pms_params().as_query()
         timeline_url = adapter.plex_lib.get_timeline()
         try:
-            async with http_session().get(timeline_url, params=params) as res:
+            async with http_session().get(timeline_url, params=params, headers=pms_header(device)) as res:
                 if not res.ok:
                     self._let_next_session_report_first_stopped(device.uuid)
                     body = await res.text()
@@ -236,9 +232,7 @@ class SubscribeManager:
         if adapter.no_notice:
             return None
         state = await adapter.get_state()
-        if not state or state.get("state") is None:
-            return TIMELINE_STOPPED
-        return format_timeline_state(state)
+        return TIMELINE_STOPPED if state is None else format_timeline_state(state)
 
     async def notify_device(self, device: DlnaDevice | VirtualDlnaDevice) -> None:
         subs = self.subscribers.get(device.uuid, [])

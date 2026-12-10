@@ -99,3 +99,8 @@ def parse_track_uri(raw: str | None) -> TrackUri | None:
 def parse_sid(raw: str | None) -> Sid | None:
     stripped = (raw or "").strip()
     return Sid(stripped) if stripped else None
+
+
+def parse_plex_token(raw: str | None) -> PlexToken | None:
+    stripped = (raw or "").strip()
+    return PlexToken(stripped) if stripped else None

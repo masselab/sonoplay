@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from sonoplay.core.ids import PlexKey
+from sonoplay.core.ids import PlexKey, PlexToken
 from sonoplay.dlna.transport_state import TransportState
 from sonoplay.plex.adapters import PlexDlnaAdapter
 from sonoplay.settings import Settings
@@ -15,7 +15,7 @@ from sonoplay.settings.datastore import JSONDataStore
 def adapter(uninitialized_adapter: PlexDlnaAdapter) -> PlexDlnaAdapter:
     uninitialized_adapter.dlna = MagicMock(pause=AsyncMock())
     uninitialized_adapter.state = MagicMock(elapsed=1000, state=TransportState.PLAYING)
-    uninitialized_adapter.queue = MagicMock(selected_offset=AsyncMock(return_value=3))
+    uninitialized_adapter.queue = MagicMock(selected_offset=3)
     uninitialized_adapter.seek = AsyncMock()
     uninitialized_adapter.next = AsyncMock()
     uninitialized_adapter.play_selected_queue_item = AsyncMock()
@@ -32,7 +32,7 @@ async def test_prev_early_in_a_track_goes_to_the_previous_track(adapter: PlexDln
 
 
 async def test_prev_on_the_first_track_restarts_it_instead_of_stopping(adapter: PlexDlnaAdapter) -> None:
-    adapter.queue.selected_offset.return_value = 0
+    adapter.queue.selected_offset = 0
 
     await adapter.prev()
 
@@ -81,13 +81,45 @@ async def test_skip_to_a_track_outside_the_loaded_queue_keeps_playing_the_curren
     adapter.state.update.assert_not_called()
 
 
+async def test_a_queue_being_loaded_keeps_the_previous_queue_until_it_arrives(adapter: PlexDlnaAdapter) -> None:
+    previous_queue = adapter.queue
+    new_queue = MagicMock()
+    queues_seen_during_load = []
+
+    async def load(*_args: object) -> MagicMock:
+        queues_seen_during_load.append(adapter.queue)
+        return new_queue
+
+    adapter.plex_lib = MagicMock()
+    adapter._virtual_controller_ref = None
+    with patch("sonoplay.plex.adapters.PlayQueue.load", side_effect=load):
+        await adapter.play_media(MagicMock(), MagicMock())
+
+    assert queues_seen_during_load == [previous_queue]
+    assert adapter.queue is new_queue
+    adapter.play_selected_queue_item.assert_awaited_once()
+
+
+async def test_a_failed_queue_load_leaves_no_queue(adapter: PlexDlnaAdapter) -> None:
+    adapter.plex_lib = MagicMock()
+    adapter._virtual_controller_ref = None
+    with (
+        patch("sonoplay.plex.adapters.PlayQueue.load", AsyncMock(side_effect=OSError("unreachable"))),
+        pytest.raises(OSError),
+    ):
+        await adapter.play_media(MagicMock(), MagicMock())
+
+    assert adapter.queue is None
+    adapter.play_selected_queue_item.assert_not_awaited()
+
+
 def test_failed_write_leaves_the_cached_token_unchanged(tmp_path: Path) -> None:
     (tmp_path / "data.json").write_text(json.dumps({"uuid:a": {"token": "old"}}))
     settings = Settings(config_path=str(tmp_path))
     settings.get_token_for_uuid("uuid:a")
 
     with patch("sonoplay.settings.atomic_write_text", side_effect=OSError("disk full")), pytest.raises(OSError):
-        settings.set_token_for_uuid("uuid:a", "new")
+        settings.set_token_for_uuid("uuid:a", PlexToken("new"))
 
     assert settings.get_token_for_uuid("uuid:a") == "old"
 

@@ -40,16 +40,18 @@ class GdmClientProtocol(asyncio.DatagramProtocol):
 
     @override
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
-        if data.decode("utf8").startswith("M-SEARCH * HTTP/1."):
-            if addr[0] == "127.0.0.1":
-                return
-            if self.transport is None:
-                return
-            try:
-                msg = f"HTTP/1.0 200 OK\n{self._gdm.client_data}"
-                self.transport.sendto(msg.encode("utf8"), addr)
-            except Exception as e:
-                logger.warning("unable to send client message: %s", e)
+        try:
+            message = data.decode("utf8")
+        except UnicodeDecodeError:
+            logger.debug("ignoring non-UTF-8 GDM packet from %s", addr[0])
+            return
+        if not message.startswith("M-SEARCH * HTTP/1.") or addr[0] == "127.0.0.1" or self.transport is None:
+            return
+        try:
+            msg = f"HTTP/1.0 200 OK\n{self._gdm.client_data}"
+            self.transport.sendto(msg.encode("utf8"), addr)
+        except Exception as e:
+            logger.warning("unable to send client message: %s", e)
 
     @override
     def error_received(self, exc: Exception) -> None:
@@ -96,34 +98,34 @@ class PlexGDM:
         }
         return "".join(f"{key}: {value}\n" for key, value in data.items())
 
-    def init_socket(self) -> None:
-        self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    def init_socket(self) -> socket.socket:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
         try:
             try:
-                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
             except Exception as e:
                 logger.warning("socket reuse failed: %s", e)
 
-            self.socket.bind(("", GDM_PORT))
-            self.socket.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
-            self.socket.setsockopt(
+            sock.bind(("", GDM_PORT))
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
+            sock.setsockopt(
                 socket.IPPROTO_IP,
                 socket.IP_ADD_MEMBERSHIP,
                 socket.inet_aton(GDM_MULTICAST_ADDR) + socket.inet_aton("0.0.0.0"),
             )
-            self.socket.setblocking(False)
+            sock.setblocking(False)
         except Exception:
-            _close_quietly(self.socket, "socket")
-            self.socket = None
+            _close_quietly(sock, "socket")
             raise
+        self.socket = sock
+        return sock
 
     def run(self) -> None:
-        self.init_socket()
-        socket_to_serve = self.socket
+        socket_to_serve = self.init_socket()
 
         async def serve() -> None:
-            if socket_to_serve is None or socket_to_serve is not self.socket:
+            if socket_to_serve is not self.socket:
                 return
             await asyncio.get_running_loop().create_datagram_endpoint(get_protocol(self), sock=socket_to_serve)
 

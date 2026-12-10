@@ -1,5 +1,7 @@
 from html import escape as xml_escape
 
+from sonoplay.core.ids import TrackUri
+
 CONTAINER_MIME_TYPES = {
     "mp3": "audio/mpeg",
     "flac": "audio/flac",
@@ -25,9 +27,7 @@ TRANSCODED_STREAM_MIME_TYPE = "audio/mpeg"
 DEFAULT_AUDIO_MIME_TYPE = TRANSCODED_STREAM_MIME_TYPE
 
 
-def mime_type_for_container(container: str | None) -> str:
-    if not container:
-        return DEFAULT_AUDIO_MIME_TYPE
+def mime_type_for_container(container: str) -> str:
     return CONTAINER_MIME_TYPES.get(container.strip().lower(), DEFAULT_AUDIO_MIME_TYPE)
 
 
@@ -46,15 +46,15 @@ def _format_upnp_res_duration_h_mm_ss_mmm(duration_ms: int | str | None) -> str 
 
 def build_didl_lite_metadata(
     *,
-    item_id: str | int | None,
-    title: str | None,
-    url: str | None,
+    item_id: str,
+    title: str,
+    url: TrackUri,
     mime_type: str = DEFAULT_AUDIO_MIME_TYPE,
     upnp_class: str = "object.item.audioItem.musicTrack",
-    artist: str | None = None,
-    album: str | None = None,
-    album_art_uri: str | None = None,
-    duration_ms: int | str | None = None,
+    artist: str | None,
+    album: str | None,
+    album_art_uri: str | None,
+    duration_ms: int | str | None,
 ) -> str:
     def esc(value: str | int | None) -> str:
         return xml_escape(str(value)) if value else ""
@@ -71,7 +71,7 @@ def build_didl_lite_metadata(
         '<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" '
         'xmlns:dc="http://purl.org/dc/elements/1.1/" '
         'xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">'
-        f'<item id="{esc(item_id) or "0"}" parentID="-1" restricted="1">'
+        f'<item id="{esc(item_id)}" parentID="-1" restricted="1">'
         f"<dc:title>{esc(title)}</dc:title>"
         f"{creator_tag}{artist_tag}{album_tag}{album_art_tag}"
         f"<upnp:class>{esc(upnp_class)}</upnp:class>"

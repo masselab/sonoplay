@@ -5,7 +5,7 @@ from typing import TypedDict
 
 import aiohttp
 
-from sonoplay.core.ids import TrackUri
+from sonoplay.core.ids import PinId, TrackUri
 from sonoplay.dlna.dlna_device import DlnaDevice
 from sonoplay.dlna.dlna_device import devices as physical_devices
 from sonoplay.dlna.renderer_replies import PositionInfo, TransportInfo
@@ -74,7 +74,7 @@ class VirtualDeviceSummaryDict(TypedDict):
     missing_members: list[str]
     binded: bool
     pin: str | None
-    pin_id: int | str | None
+    pin_id: PinId | None
     play_count: int
     play_duration_ms: int
     current_session_ms: int
@@ -545,7 +545,7 @@ class VirtualDlnaDevice:
         status_key, status_class, status_label = self._aggregate_status_lamp([detail["status"] for detail in details])
 
         binded = settings.get_token_for_uuid(self.uuid) is not None
-        pin_code, pin_id = (None, None) if binded else await pin_login.get_pin(self)
+        pin = None if binded else await pin_login.get_pin(self)
 
         return {
             "uuid": self.uuid,
@@ -559,8 +559,8 @@ class VirtualDlnaDevice:
             "member_count": len(self.member_uuids),
             "missing_members": missing,
             "binded": binded,
-            "pin": pin_code,
-            "pin_id": pin_id,
+            "pin": None if pin is None else pin.code,
+            "pin_id": None if pin is None else pin.id,
             "play_count": virtual_stats_excluding_members_solo_play["play_count"],
             "play_duration_ms": virtual_stats_excluding_members_solo_play["play_duration_ms"],
             "current_session_ms": virtual_stats_excluding_members_solo_play["current_session_ms"],

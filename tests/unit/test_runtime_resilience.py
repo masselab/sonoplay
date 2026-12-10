@@ -9,10 +9,11 @@ import pytest
 from sonoplay.core.tasks import cancel_background_tasks, spawn
 from sonoplay.dlna.dlna_device import DlnaDevice, devices
 from sonoplay.dlna.virtual.devices import VirtualDlnaDevice
-from sonoplay.dlna.virtual.store import MemberCapabilityDict, VirtualDeviceDefinition
+from sonoplay.dlna.virtual.store import MemberCapability, VirtualDeviceDefinition, VirtualDeviceMetadata, VolumeMeta
 from sonoplay.plex.adapters import PlexDlnaAdapter
 from sonoplay.plex.dlna_state import DlnaState
 from sonoplay.plex.subscribe import SubscribeManager
+from sonoplay.settings.datastore import DeviceStats
 from sonoplay.web import lifecycle
 
 
@@ -45,13 +46,13 @@ def _group(*, heterogeneous: bool) -> VirtualDlnaDevice:
         VirtualDeviceDefinition(
             uuid="virtual-1",
             name="Group",
-            member_uuids=["uuid:a", "uuid:b"],
+            member_uuids=("uuid:a", "uuid:b"),
             capabilities_hash="hash",
-            metadata={"volume": {"min": 0, "max": 60, "step": 1}},
+            metadata=VirtualDeviceMetadata(volume=VolumeMeta(min=0, max=60, step=1)),
             is_heterogeneous=heterogeneous,
             member_capabilities={
-                "uuid:a": MemberCapabilityDict(volume_min=0, volume_max=60, volume_step=1, capability_hash="a"),
-                "uuid:b": MemberCapabilityDict(volume_min=0, volume_max=100, volume_step=1, capability_hash="b"),
+                "uuid:a": MemberCapability(volume_min=0, volume_max=60, volume_step=1, capability_hash="a"),
+                "uuid:b": MemberCapability(volume_min=0, volume_max=100, volume_step=1, capability_hash="b"),
             },
         )
     )
@@ -216,11 +217,11 @@ async def test_skipping_a_rejected_track_releases_the_pending_transport_operatio
 
 def test_offline_member_never_snapshotted_still_has_a_detail_row(monkeypatch: pytest.MonkeyPatch) -> None:
     group = _group(heterogeneous=False)
-    stats_without_a_session = {"play_count": 3, "play_duration_ms": 1000, "status": "offline", "last_seen": None}
+    stats_without_a_session = DeviceStats(play_count=3, play_duration_ms=1000)
     monkeypatch.setattr(
         "sonoplay.dlna.virtual.devices.settings", MagicMock(get_device_stats=lambda uuid: stats_without_a_session)
     )
 
     detail = group._unresolved_member_detail_always_offline("uuid:never-seen")
 
-    assert (detail["name"], detail["ip"], detail["current_session_ms"]) == ("uuid:never-seen", None, 0)
+    assert (detail.name, detail.ip, detail.current_session_ms) == ("uuid:never-seen", None, 0)

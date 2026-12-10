@@ -1,5 +1,5 @@
 from enum import StrEnum
-from typing import Annotated, TypedDict
+from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -14,10 +14,12 @@ class PlexProtocol(StrEnum):
     HTTPS = "https"
 
 
-class PlexClientInfoDict(TypedDict):
-    protocol: str
+class PlexClientInfo(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    protocol: PlexProtocol
     address: str
-    port: int
+    port: TcpPort
     machine_id: str
 
 
@@ -31,10 +33,7 @@ class PlexServer(BaseModel):
     machine_identifier: Annotated[str, Field(alias="machineIdentifier", min_length=1)]
     client_identifier: Annotated[ClientId | None, Field(alias="clientIdentifier", min_length=1)] = None
 
-    def client_info(self) -> PlexClientInfoDict:
-        return {
-            "protocol": self.protocol,
-            "address": self.address,
-            "port": self.port,
-            "machine_id": self.machine_identifier,
-        }
+    def client_info(self) -> PlexClientInfo:
+        return PlexClientInfo(
+            protocol=self.protocol, address=self.address, port=self.port, machine_id=self.machine_identifier
+        )

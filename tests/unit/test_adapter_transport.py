@@ -3,6 +3,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from sonoplay.dlna.quirks import DeviceQuirks
 from sonoplay.dlna.transport_state import TransportState
 import sonoplay.plex.adapters
 from sonoplay.plex.adapters import PlexDlnaAdapter, TransportStateOverride
@@ -10,6 +11,13 @@ from sonoplay.plex.state_change import FieldChange, StateChange
 
 OLD_URI = "http://pms/library/parts/1/file.flac"
 NEW_URI = "http://pms/library/parts/2/file.flac"
+PREMATURE_STOP_QUIRKS = DeviceQuirks(
+    ignore_premature_stopped=True,
+    wait_for_can_play=False,
+    detect_end_by_elapsed=False,
+    subscription_timeout=120,
+    control_timeout=None,
+)
 
 
 def _skip_post_operation_and_auto_next_checks(change: StateChange) -> bool:
@@ -18,7 +26,7 @@ def _skip_post_operation_and_auto_next_checks(change: StateChange) -> bool:
 
 @pytest.fixture
 def loading_adapter(monkeypatch: pytest.MonkeyPatch, uninitialized_adapter: PlexDlnaAdapter) -> PlexDlnaAdapter:
-    monkeypatch.setattr(sonoplay.plex.adapters, "get_device_quirks", lambda device: {"ignore_premature_stopped": True})
+    monkeypatch.setattr(sonoplay.plex.adapters, "get_device_quirks", lambda device: PREMATURE_STOP_QUIRKS)
     adapter = uninitialized_adapter
     adapter.dlna = MagicMock()
     adapter.dlna.name = "renderer"

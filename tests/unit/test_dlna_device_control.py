@@ -1,13 +1,15 @@
+from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import patch
 
-from aiohttp import ClientConnectionError
+from aiohttp import ClientConnectionError, ClientTimeout
 from dlna_factories import make_dlna_device
 import pytest
 
 from sonoplay.core.ids import LocationUrl
 from sonoplay.dlna import dlna_device
 from sonoplay.dlna.dlna_device import DlnaDevice, DlnaDeviceService, ServerErrorException
+from sonoplay.dlna.quirks import get_device_quirks
 from sonoplay.dlna.xml import UPNP_AVT_SERVICE_TYPE, UPNP_RC_SERVICE_TYPE, parse_timedelta
 
 LOCATION = "http://10.0.0.5:1400/description.xml"
@@ -76,6 +78,7 @@ class _ScriptedClient:
 
     def post(self, url: str, **kwargs: object) -> _Reply:
         self.posts += 1
+        self.last_timeout = kwargs.get("timeout")
         outcome = self._outcomes.pop(0) if len(self._outcomes) > 1 else self._outcomes[0]
         if isinstance(outcome, Exception):
             raise outcome
@@ -111,6 +114,17 @@ async def test_control_retries_a_dropped_connection_then_returns_the_reply() -> 
     assert reply is not None
     assert client.posts == 2
     assert service.device.repeat_error_count == 0
+
+
+async def test_control_uses_the_device_control_timeout_quirk() -> None:
+    service = _position_service()
+    client = _ScriptedClient(_Reply(200, POSITION_REPLY))
+    resolved = replace(get_device_quirks(service.device), control_timeout=3.0)
+
+    with patch.object(dlna_device, "get_device_quirks", return_value=resolved):
+        await service.control("GetPositionInfo", {}, client=client)
+
+    assert client.last_timeout == ClientTimeout(total=3.0)
 
 
 async def test_control_gives_up_after_max_retries_and_counts_one_connection_failure() -> None:

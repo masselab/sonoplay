@@ -1,5 +1,5 @@
-from collections.abc import Callable
-import copy
+from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 import json
 import logging
@@ -12,28 +12,27 @@ from pydantic_settings import BaseSettings, NoDecode
 
 from sonoplay.core.ids import (
     ConnectionHost,
+    DeviceId,
     HostIp,
     LocationUrl,
     PlexToken,
     parse_connection_host,
     parse_host_ip,
     parse_location_url,
-    parse_plex_token,
 )
 from sonoplay.core.logging import LogLevel, parse_log_level
 from sonoplay.settings.datastore import (
-    META_KEY,
     SONOS_MAX_SAMPLE_RATE_HZ,
     TRANSCODE_THRESHOLD_KBPS_ABOVE_CD_QUALITY,
+    AudioLimit,
     DataFileContents,
-    DeviceRecordDict,
-    DeviceStatsDict,
+    DeviceRecord,
+    DeviceStats,
     DeviceStatus,
     JSONDataStore,
     JsonValue,
-    MetaRecordDict,
+    MetaRecord,
     data_file_lock,
-    fresh_device_stats,
     parse_data_file,
 )
 
@@ -131,14 +130,56 @@ def _parse_connection_hosts(raw: str) -> tuple[ConnectionHost, ...]:
     return tuple(dict.fromkeys(hosts))
 
 
+type NameAliases = tuple[tuple[str, str], ...]
+
+
+def _parse_aliases(raw: str) -> NameAliases:
+    aliases: list[tuple[str, str]] = []
+    for entry in filter(None, (part.strip() for part in raw.split(","))):
+        key, separator, alias = entry.rpartition(":")
+        if not separator or not key.strip() or not alias.strip():
+            logger.warning("ignoring malformed ALIASES entry %r (expected key:alias)", entry)
+            continue
+        aliases.append((key.strip(), alias.strip()))
+    return tuple(aliases)
+
+
+class _DataFileCache:
+    def __init__(self) -> None:
+        self._contents: DataFileContents | None = None
+
+    def get(self, read: Callable[[], DataFileContents]) -> DataFileContents:
+        if self._contents is None:
+            self._contents = read()
+        return self._contents
+
+    def put(self, contents: DataFileContents) -> None:
+        self._contents = contents
+
+    def invalidate(self) -> None:
+        self._contents = None
+
+
+def _seen_now(stats: DeviceStats) -> DeviceStats:
+    return DeviceStats(
+        play_count=stats.play_count,
+        play_duration_ms=stats.play_duration_ms,
+        status=stats.status,
+        last_seen=datetime.now(UTC),
+    )
+
+
+EMPTY_DEVICE_RECORD = DeviceRecord()
+
+
 class Settings(BaseSettings):
     datastore: ClassVar[JSONDataStore]
-    _data_cache: DataFileContents | None = PrivateAttr(default=None)
+    _data_cache: _DataFileCache = PrivateAttr(default_factory=_DataFileCache)
     http_port: int = 32488
     log_level: Annotated[LogLevel, BeforeValidator(parse_log_level)] = LogLevel.INFO
     host_ip: Annotated[HostIp | None, BeforeValidator(_configured_host_ip)] = None
     product: Annotated[str, BeforeValidator(_product_or_default)] = DEFAULT_PRODUCT
-    aliases: str = ""
+    aliases: Annotated[NameAliases, NoDecode, BeforeValidator(_parse_aliases), Field(validate_default=False)] = ()
     location_url: Annotated[LocationUrl | None, BeforeValidator(_configured_location_url)] = None
     version: str = "1"
     platform: str = "Linux"
@@ -150,8 +191,8 @@ class Settings(BaseSettings):
     config_path: str = "config"
     data_file_name: str = "data.json"
     enable_onboarding_wizard: bool = True
-    audio_transcode_threshold_kbps: int | None = TRANSCODE_THRESHOLD_KBPS_ABOVE_CD_QUALITY
-    audio_transcode_max_sample_rate_hz: int | None = SONOS_MAX_SAMPLE_RATE_HZ
+    audio_transcode_threshold_kbps: AudioLimit = TRANSCODE_THRESHOLD_KBPS_ABOVE_CD_QUALITY
+    audio_transcode_max_sample_rate_hz: AudioLimit = SONOS_MAX_SAMPLE_RATE_HZ
 
     http_timeout_default: float = 10.0
     http_timeout_connect: float = 5.0
@@ -176,25 +217,18 @@ class Settings(BaseSettings):
         ConnectionHost | None, BeforeValidator(_configured_connection_host("DLNA_CALLBACK_HOST"))
     ] = None
 
-    def dlna_name_alias(self, uuid: str, name: str, ip: str) -> str:
-        alias = self._device_record(uuid).get("alias")
-        if alias is not None:
-            return alias
+    def dlna_name_alias(self, uuid: DeviceId, name: str, ip: str) -> str:
+        stored_alias = self.device_record(uuid).alias
+        if stored_alias is not None:
+            return stored_alias
         candidates = {uuid.strip(), name.strip(), ip.strip()}
-        for entry in filter(None, (part.strip() for part in self.aliases.split(","))):
-            key, separator, value = entry.rpartition(":")
-            if not separator or not key.strip() or not value.strip():
-                logger.warning("ignoring malformed ALIASES entry %r (expected key:alias)", entry)
-                continue
-            if key.strip() in candidates:
-                return value.strip()
-        return name
+        return next((alias for key, alias in self.aliases if key in candidates), name)
 
-    def save_dlna_name_alias(self, uuid: str, alias: str) -> None:
-        self._mutate_device_record(uuid, lambda record: record.update({"alias": alias}))
+    def save_dlna_name_alias(self, uuid: DeviceId, alias: str) -> None:
+        self._mutate_device_record(uuid, lambda record: record.model_copy(update={"alias": alias}))
 
-    def _device_record(self, uuid: str) -> DeviceRecordDict:
-        return self.load_data().get(uuid, DeviceRecordDict())
+    def device_record(self, uuid: DeviceId) -> DeviceRecord:
+        return self.load_data().get(uuid, EMPTY_DEVICE_RECORD)
 
     def _data_file_path(self) -> Path:
         return Path(self.config_path).joinpath(self.data_file_name)
@@ -214,79 +248,63 @@ class Settings(BaseSettings):
             logger.error("cannot read %s (%s); using an empty store", path, exc)
             return DataFileContents()
         if isinstance(loaded, dict):
-            return parse_data_file(loaded)
+            return parse_data_file(loaded, path.name)
         quarantine_corrupt_file(path)
         return DataFileContents()
 
     def _load_contents(self) -> DataFileContents:
         with data_file_lock:
-            if self._data_cache is None:
-                self._data_cache = self._read_data_file()
-            return self._data_cache
+            return self._data_cache.get(self._read_data_file)
 
     def _write_contents(self, contents: DataFileContents) -> None:
-        on_disk: dict[str, DeviceRecordDict | MetaRecordDict] = dict(contents.devices)
-        if contents.meta:
-            on_disk[META_KEY] = contents.meta
-        atomic_write_text(self._data_file_path(), json.dumps(on_disk, indent=4))
-        self._data_cache = contents
+        atomic_write_text(self._data_file_path(), json.dumps(contents.on_disk(), indent=4))
+        self._data_cache.put(contents)
 
-    def load_data(self) -> dict[str, DeviceRecordDict]:
+    def load_data(self) -> Mapping[DeviceId, DeviceRecord]:
         return self._load_contents().devices
 
-    def save_data(self, devices: dict[str, DeviceRecordDict]) -> None:
-        with data_file_lock:
-            self._write_contents(DataFileContents(devices=devices, meta=self._load_contents().meta))
-
-    def load_meta(self) -> MetaRecordDict:
+    def load_meta(self) -> MetaRecord:
         return self._load_contents().meta
 
-    def save_meta(self, meta: MetaRecordDict) -> None:
+    def save_meta(self, meta: MetaRecord) -> None:
         with data_file_lock:
-            self._write_contents(DataFileContents(devices=self._load_contents().devices, meta=meta))
+            self._write_contents(replace(self._load_contents(), meta=meta))
 
-    def _mutate_device_record(self, uuid: str, mutator: Callable[[DeviceRecordDict], None]) -> None:
+    def _mutate_device_record(self, uuid: DeviceId, mutator: Callable[[DeviceRecord], DeviceRecord]) -> None:
         with data_file_lock:
-            devices = copy.deepcopy(self.load_data())
-            mutator(devices.setdefault(uuid, DeviceRecordDict()))
-            self.save_data(devices)
+            contents = self._load_contents()
+            updated = mutator(contents.devices.get(uuid, EMPTY_DEVICE_RECORD))
+            self._write_contents(replace(contents, devices={**contents.devices, uuid: updated}))
 
-    def get_token_for_uuid(self, uuid: str) -> PlexToken | None:
-        return parse_plex_token(self._device_record(uuid).get("token"))
+    def get_token_for_uuid(self, uuid: DeviceId) -> PlexToken | None:
+        return self.device_record(uuid).token
 
-    def set_token_for_uuid(self, uuid: str, token: PlexToken | None) -> None:
-        self._mutate_device_record(uuid, lambda record: record.update({"token": token}))
+    def set_token_for_uuid(self, uuid: DeviceId, token: PlexToken | None) -> None:
+        self._mutate_device_record(uuid, lambda record: record.model_copy(update={"token": token}))
 
-    def get_device_stats(self, uuid: str) -> DeviceStatsDict:
-        stored = self._device_record(uuid).get("stats")
-        return stored.copy() if stored is not None else fresh_device_stats()
+    def get_device_stats(self, uuid: DeviceId) -> DeviceStats:
+        return self.device_record(uuid).stats
 
-    def _mutate_device_stats(self, uuid: str, mutator: Callable[[DeviceStatsDict], None]) -> None:
+    def _mutate_device_stats(self, uuid: DeviceId, changes: Callable[[DeviceStats], DeviceStats]) -> None:
         with data_file_lock:
-            self._data_cache = None
+            self._data_cache.invalidate()
+            self._mutate_device_record(
+                uuid, lambda record: record.model_copy(update={"stats": _seen_now(changes(record.stats))})
+            )
 
-            def record_mutator(record: DeviceRecordDict) -> None:
-                stats = record.setdefault("stats", fresh_device_stats())
-                mutator(stats)
-                stats["last_seen"] = datetime.now(UTC).isoformat()
+    def increment_play_count(self, uuid: DeviceId) -> None:
+        self._mutate_device_stats(
+            uuid,
+            lambda stats: stats.model_copy(update={"play_count": stats.play_count + 1, "status": DeviceStatus.PLAYING}),
+        )
 
-            self._mutate_device_record(uuid, record_mutator)
+    def add_play_duration_ms(self, uuid: DeviceId, delta_ms: int) -> None:
+        self._mutate_device_stats(
+            uuid, lambda stats: stats.model_copy(update={"play_duration_ms": stats.play_duration_ms + max(0, delta_ms)})
+        )
 
-    def increment_play_count(self, uuid: str) -> None:
-        def mutator(stats: DeviceStatsDict) -> None:
-            stats["play_count"] += 1
-            stats["status"] = DeviceStatus.PLAYING
-
-        self._mutate_device_stats(uuid, mutator)
-
-    def add_play_duration_ms(self, uuid: str, delta_ms: int) -> None:
-        def mutator(stats: DeviceStatsDict) -> None:
-            stats["play_duration_ms"] += max(0, delta_ms)
-
-        self._mutate_device_stats(uuid, mutator)
-
-    def mark_device_status(self, uuid: str, status: DeviceStatus) -> None:
-        self._mutate_device_stats(uuid, lambda stats: stats.update({"status": status}))
+    def mark_device_status(self, uuid: DeviceId, status: DeviceStatus) -> None:
+        self._mutate_device_stats(uuid, lambda stats: stats.model_copy(update={"status": status}))
 
 
 settings = Settings()

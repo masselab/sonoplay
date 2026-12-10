@@ -1,13 +1,34 @@
-from collections.abc import Callable
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
+import json
 import logging
 import threading
-from typing import TYPE_CHECKING, Annotated, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Annotated, Self
 
-from pydantic import BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationError, with_config
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    ModelWrapValidatorHandler,
+    NonNegativeInt,
+    PlainSerializer,
+    PrivateAttr,
+    SerializerFunctionWrapHandler,
+    StringConstraints,
+    TypeAdapter,
+    ValidationError,
+    model_serializer,
+    model_validator,
+)
 from pydantic_core import ErrorDetails
+
+from sonoplay.core.ids import DeviceId, PlexToken, parse_plex_token
 
 if TYPE_CHECKING:
     from sonoplay.settings import Settings
@@ -23,7 +44,17 @@ data_file_lock = threading.RLock()
 TRANSCODE_THRESHOLD_KBPS_ABOVE_CD_QUALITY = 1500
 SONOS_MAX_SAMPLE_RATE_HZ = 48000
 META_KEY = "__meta__"
-WRITTEN_BY_US = ConfigDict(strict=True)
+STORED = ConfigDict(frozen=True, strict=True)
+
+
+def _positive_or_none(limit: int | None) -> int | None:
+    return limit if limit is not None and limit > 0 else None
+
+
+type StoredTime = Annotated[AwareDatetime, PlainSerializer(datetime.isoformat, when_used="json")]
+type AudioLimit = Annotated[int | None, AfterValidator(_positive_or_none)]
+type Alias = Annotated[str, StringConstraints(min_length=1)]
+type StoredToken = Annotated[PlexToken | None, AfterValidator(parse_plex_token)]
 
 
 class DeviceStatus(StrEnum):
@@ -33,83 +64,92 @@ class DeviceStatus(StrEnum):
     PAUSED = "paused"
 
 
-@with_config(WRITTEN_BY_US)
-class DeviceStatsDict(TypedDict):
-    play_count: int
-    play_duration_ms: int
-    status: Annotated[DeviceStatus, Field(strict=False)]
-    last_seen: str | None
-    current_session_ms: NotRequired[int]
+class DeviceStats(BaseModel):
+    model_config = STORED
+
+    play_count: NonNegativeInt = 0
+    play_duration_ms: NonNegativeInt = 0
+    status: DeviceStatus = DeviceStatus.OFFLINE
+    last_seen: StoredTime | None = None
 
 
-def fresh_device_stats() -> DeviceStatsDict:
-    return {
-        "play_count": 0,
-        "play_duration_ms": 0,
-        "status": DeviceStatus.OFFLINE,
-        "last_seen": None,
-    }
+class QuirkOverrides(BaseModel):
+    model_config = ConfigDict(frozen=True, strict=True, extra="allow")
+
+    ignore_premature_stopped: bool = True
+    wait_for_can_play: bool = False
+    detect_end_by_elapsed: bool = False
+    subscription_timeout: int | None = None
+    control_timeout: int | float | None = None
+    _stored_key_order: tuple[str, ...] = PrivateAttr(default=())
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _remember_stored_key_order(cls, raw: JsonValue, handler: ModelWrapValidatorHandler[Self]) -> Self:
+        overrides = handler(raw)
+        if isinstance(raw, dict):
+            overrides._stored_key_order = tuple(raw)
+        return overrides
+
+    @model_serializer(mode="wrap")
+    def _keep_stored_key_order(self, handler: SerializerFunctionWrapHandler) -> JsonObject:
+        dumped: JsonObject = handler(self)
+        stored_first = [key for key in self._stored_key_order if key in dumped]
+        return {key: dumped[key] for key in [*stored_first, *(key for key in dumped if key not in stored_first)]}
+
+    def unknown_keys(self) -> set[str]:
+        return self.model_fields_set - type(self).model_fields.keys()
+
+    def layered_over(self, base: Self) -> Self:
+        return base.model_copy(update=self.model_dump(include=set(type(self).model_fields), exclude_unset=True))
 
 
-def _fill_stats_keys_missing_from_old_files(stored: JsonValue) -> JsonValue:
-    if not isinstance(stored, dict):
-        return stored
-    defaults = fresh_device_stats()
-    return {
-        "play_count": defaults["play_count"],
-        "play_duration_ms": defaults["play_duration_ms"],
-        "status": defaults["status"],
-        "last_seen": defaults["last_seen"],
-        **stored,
-    }
+class DeviceRecord(BaseModel):
+    model_config = STORED
+
+    token: StoredToken = None
+    alias: Alias | None = None
+    stats: DeviceStats = DeviceStats()
+    quirks: QuirkOverrides = QuirkOverrides()
 
 
-@with_config(WRITTEN_BY_US)
-class DeviceRecordDict(TypedDict, total=False):
-    token: str | None
-    alias: str
-    stats: Annotated[DeviceStatsDict, BeforeValidator(_fill_stats_keys_missing_from_old_files)]
-    quirks: JsonObject
+class Onboarding(BaseModel):
+    model_config = STORED
+
+    completed: bool = False
+    completed_at: StoredTime | None = None
+    steps: JsonObject = {}
 
 
-@with_config(WRITTEN_BY_US)
-class StoredOnboardingDict(TypedDict, total=False):
-    completed: bool
-    completed_at: str | None
-    steps: JsonObject
+class AudioSettings(BaseModel):
+    model_config = STORED
+
+    bitrate_kbps: AudioLimit = None
+    sample_rate_hz: AudioLimit = None
 
 
-@with_config(WRITTEN_BY_US)
-class StoredAudioSettingsDict(TypedDict, total=False):
-    bitrate_kbps: int | None
-    sample_rate_hz: int | None
+class MetaRecord(BaseModel):
+    model_config = STORED
+
+    onboarding: Onboarding = Onboarding()
+    audio_settings: AudioSettings = AudioSettings()
 
 
-@with_config(WRITTEN_BY_US)
-class MetaRecordDict(TypedDict, total=False):
-    onboarding: StoredOnboardingDict
-    audio_settings: StoredAudioSettingsDict
-
-
-class OnboardingStateDict(TypedDict):
-    completed: bool
-    completed_at: str | None
-    steps: JsonObject
-
-
-class AudioSettingsDict(TypedDict):
-    bitrate_kbps: int | None
-    sample_rate_hz: int | None
-
-
-@dataclass
+@dataclass(frozen=True)
 class DataFileContents:
-    devices: dict[str, DeviceRecordDict] = field(default_factory=dict)
-    meta: MetaRecordDict = field(default_factory=MetaRecordDict)
+    devices: Mapping[DeviceId, DeviceRecord] = field(default_factory=dict[DeviceId, DeviceRecord])
+    meta: MetaRecord = MetaRecord()
+
+    def on_disk(self) -> JsonObject:
+        on_disk: JsonObject = {
+            uuid: record.model_dump(mode="json", exclude_unset=True) for uuid, record in self.devices.items()
+        }
+        meta = self.meta.model_dump(mode="json", exclude_unset=True)
+        return {**on_disk, META_KEY: meta} if meta else on_disk
 
 
-_device_record_adapter = TypeAdapter(DeviceRecordDict)
-_meta_record_adapter = TypeAdapter(MetaRecordDict)
+_device_record_adapter = TypeAdapter(DeviceRecord)
+_meta_adapter = TypeAdapter(MetaRecord)
 
 
 MAX_INVALID_VALUE_DROP_ROUNDS = 10
@@ -134,87 +174,91 @@ def _remove_value_at(root: JsonValue, path: tuple[str | int, ...]) -> bool:
     return False
 
 
+def _deepest_existing_path(root: JsonValue, path: tuple[str | int, ...]) -> tuple[str | int, ...]:
+    container = root
+    for depth, step in enumerate(path):
+        if isinstance(container, dict) and isinstance(step, str) and step in container:
+            container = container[step]
+        elif isinstance(container, list) and isinstance(step, int) and 0 <= step < len(container):
+            container = container[step]
+        else:
+            return path[:depth]
+    return path
+
+
 def _path_to_drop(issue: ErrorDetails) -> tuple[str | int, ...]:
     location = tuple(issue["loc"])
     missing_value_means_its_container_is_unusable = issue["type"] == "missing"
     return location[:-1] if missing_value_means_its_container_is_unusable else location
 
 
-def _paths_to_drop(error: ValidationError) -> list[tuple[str | int, ...]]:
-    return sorted({_path_to_drop(issue) for issue in error.errors()}, reverse=True)
+def _paths_to_drop(error: ValidationError, remaining: JsonValue) -> list[tuple[str | int, ...]]:
+    return sorted({_deepest_existing_path(remaining, _path_to_drop(issue)) for issue in error.errors()}, reverse=True)
 
 
-def validate_keeping_valid_fields[T](adapter: TypeAdapter[T], raw: JsonValue, entry_name: str) -> T | None:
-    if not isinstance(raw, dict):
-        logger.warning("dropping stored entry %s: expected a JSON object", entry_name)
+class StoredFileParser:
+    def __init__(self, file_name: str) -> None:
+        self._file_name = file_name
+        self._dropped: list[str] = []
+
+    def salvage[T](self, adapter: TypeAdapter[T], raw: JsonValue, *location: str) -> T | None:
+        remaining = deepcopy(raw)
+        for _ in range(MAX_INVALID_VALUE_DROP_ROUNDS):
+            try:
+                return adapter.validate_json(json.dumps(remaining))
+            except ValidationError as error:
+                paths = _paths_to_drop(error, remaining)
+                if any(not path for path in paths) or not any(_remove_value_at(remaining, path) for path in paths):
+                    break
+                self._dropped.extend(".".join(str(step) for step in (*location, *path)) for path in paths)
+        self._dropped.append(".".join(location) or self._file_name)
         return None
-    remaining: JsonValue = deepcopy(raw)
-    dropped: list[str] = []
-    for _ in range(MAX_INVALID_VALUE_DROP_ROUNDS):
-        try:
-            validated = adapter.validate_python(remaining)
-        except ValidationError as error:
-            paths = _paths_to_drop(error)
-            if any(not path for path in paths) or not any(_remove_value_at(remaining, path) for path in paths):
-                break
-            dropped.extend(".".join(str(step) for step in path) for path in paths)
-            continue
-        if dropped:
-            logger.warning("dropping invalid values %s of stored entry %s", sorted(dropped), entry_name)
-        return validated
-    logger.warning("dropping stored entry %s: invalid values %s", entry_name, sorted(dropped))
-    return None
+
+    def warn_about_dropped_values(self) -> None:
+        if self._dropped:
+            logger.warning("dropping invalid stored values of %s: %s", self._file_name, sorted(self._dropped))
 
 
-def parse_data_file(raw: JsonObject) -> DataFileContents:
-    contents = DataFileContents()
+def parse_data_file(raw: JsonObject, file_name: str) -> DataFileContents:
+    parser = StoredFileParser(file_name)
+    devices: dict[DeviceId, DeviceRecord] = {}
     for key, value in raw.items():
-        if key == META_KEY:
-            contents.meta = validate_keeping_valid_fields(_meta_record_adapter, value, key) or contents.meta
-            continue
-        record = validate_keeping_valid_fields(_device_record_adapter, value, key)
+        record = None if key == META_KEY else parser.salvage(_device_record_adapter, value, key)
         if record is not None:
-            contents.devices[key] = record
+            devices[DeviceId(key)] = record
+    contents = DataFileContents(
+        devices=devices,
+        meta=parser.salvage(_meta_adapter, raw.get(META_KEY, {}), META_KEY) or MetaRecord(),
+    )
+    parser.warn_about_dropped_values()
     return contents
 
 
-DEFAULT_ONBOARDING_STATE: OnboardingStateDict = {
-    "completed": False,
-    "completed_at": None,
-    "steps": {},
-}
-
-
 class JSONDataStore:
-    def __init__(self, settings_instance: "Settings") -> None:
+    def __init__(self, settings_instance: Settings) -> None:
         self._settings = settings_instance
 
-    def _mutate_meta(self, mutator: Callable[[MetaRecordDict], None]) -> None:
+    def _mutate_meta(self, mutator: Callable[[MetaRecord], MetaRecord]) -> None:
         with data_file_lock:
-            meta = deepcopy(self._settings.load_meta())
-            mutator(meta)
-            self._settings.save_meta(meta)
+            self._settings.save_meta(mutator(self._settings.load_meta()))
 
-    def get_all_device_uuids(self) -> list[str]:
+    def get_all_device_uuids(self) -> list[DeviceId]:
         return list(self._settings.load_data())
 
-    def get_onboarding_state(self) -> OnboardingStateDict:
-        stored = self._settings.load_meta().get("onboarding", StoredOnboardingDict())
-        return {
-            "completed": stored.get("completed", DEFAULT_ONBOARDING_STATE["completed"]),
-            "completed_at": stored.get("completed_at", DEFAULT_ONBOARDING_STATE["completed_at"]),
-            "steps": dict(stored.get("steps", DEFAULT_ONBOARDING_STATE["steps"])),
-        }
+    def get_onboarding_state(self) -> Onboarding:
+        return self._settings.load_meta().onboarding
 
-    def update_onboarding_state(self, changes: StoredOnboardingDict) -> None:
-        self._mutate_meta(lambda meta: meta.setdefault("onboarding", StoredOnboardingDict()).update(changes))
+    def update_onboarding_state(self, change: Callable[[Onboarding], Onboarding]) -> None:
+        self._mutate_meta(lambda meta: meta.model_copy(update={"onboarding": change(meta.onboarding)}))
 
-    def get_audio_settings(self) -> AudioSettingsDict:
-        stored = self._settings.load_meta().get("audio_settings", StoredAudioSettingsDict())
-        return {
-            "bitrate_kbps": stored.get("bitrate_kbps", self._settings.audio_transcode_threshold_kbps),
-            "sample_rate_hz": stored.get("sample_rate_hz", self._settings.audio_transcode_max_sample_rate_hz),
-        }
+    def get_audio_settings(self) -> AudioSettings:
+        from_environment = AudioSettings(
+            bitrate_kbps=self._settings.audio_transcode_threshold_kbps,
+            sample_rate_hz=self._settings.audio_transcode_max_sample_rate_hz,
+        )
+        return from_environment.model_copy(
+            update=self._settings.load_meta().audio_settings.model_dump(exclude_unset=True)
+        )
 
-    def update_audio_settings(self, changes: StoredAudioSettingsDict) -> None:
-        self._mutate_meta(lambda meta: meta.setdefault("audio_settings", StoredAudioSettingsDict()).update(changes))
+    def update_audio_settings(self, change: Callable[[AudioSettings], AudioSettings]) -> None:
+        self._mutate_meta(lambda meta: meta.model_copy(update={"audio_settings": change(meta.audio_settings)}))

@@ -41,7 +41,7 @@ async def test_startup_detects_host_ip_before_discovery_lets_requests_in() -> No
     with (
         patch.object(host_ip, "probe_routable_host_ip", return_value=BRIDGE_IP),
         patch.object(lifecycle.dlna_discover, "discover", side_effect=discover_then_stop_startup),
-        patch.object(lifecycle, "apply_stored_audio_settings"),
+        patch.object(lifecycle, "log_audio_settings"),
         patch.object(lifecycle, "open_http_session"),
         pytest.raises(DiscoveryReachedError),
     ):

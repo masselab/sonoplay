@@ -7,7 +7,7 @@ import pytest
 
 from sonoplay.core import http
 from sonoplay.dlna.dlna_device import DlnaDevice, DlnaDeviceService
-from sonoplay.dlna.quirks import _quirks_cache
+from sonoplay.dlna.quirks import _quirks_cache, get_device_quirks
 from sonoplay.dlna.xml import UPNP_AVT_SERVICE_TYPE
 from sonoplay.settings import settings
 
@@ -111,7 +111,7 @@ async def test_heos_uses_540s_subscription_timeout_and_passes_client_timeout(
     device, _ = _make_heos_device("uuid:heos-540s")
     fake_http = _install_fake_http(monkeypatch, [_FakeResponse(200, {"SID": "uuid:sub-1"})])
 
-    result = await device.subscribe()
+    result = await device.subscribe(get_device_quirks(device).subscription_timeout)
 
     assert result is True
     assert len(fake_http.requests) == 1
@@ -167,20 +167,20 @@ async def test_sid_capture_renewal_and_412_fallback(monkeypatch: pytest.MonkeyPa
     )
     initial_subscribe, sid_renewal, rejected_renewal, fresh_subscribe_after_412 = range(4)
 
-    assert await device.subscribe(force=True) is True
+    assert await device.subscribe(get_device_quirks(device).subscription_timeout, force=True) is True
     assert service.sid == "uuid:sid-1"
     assert fake_http.requests[initial_subscribe].headers["NT"] == "upnp:event"
     assert "Callback" in fake_http.requests[initial_subscribe].headers
     assert "SID" not in fake_http.requests[initial_subscribe].headers
 
-    assert await device.subscribe(force=True) is True
+    assert await device.subscribe(get_device_quirks(device).subscription_timeout, force=True) is True
     assert service.sid == "uuid:sid-1"
     assert fake_http.requests[sid_renewal].headers["SID"] == "uuid:sid-1"
     assert fake_http.requests[sid_renewal].headers["Timeout"] == HEOS_SUBSCRIPTION_TIMEOUT_HEADER
     assert "NT" not in fake_http.requests[sid_renewal].headers
     assert "Callback" not in fake_http.requests[sid_renewal].headers
 
-    assert await device.subscribe(force=True) is True
+    assert await device.subscribe(get_device_quirks(device).subscription_timeout, force=True) is True
     assert service.sid == "uuid:sid-2"
     assert fake_http.requests[rejected_renewal].headers["SID"] == "uuid:sid-1"
     assert fake_http.requests[fresh_subscribe_after_412].headers["NT"] == "upnp:event"

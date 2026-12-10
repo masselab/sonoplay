@@ -1,4 +1,3 @@
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
@@ -12,6 +11,7 @@ from sonoplay.plex.gdm import GdmClientProtocol
 from sonoplay.plex.models import PlexTrack
 from sonoplay.plex.pin_login import PlexTvPin, parse_plex_tv_pin
 from sonoplay.plex.play_queue import PlayQueueKey
+from sonoplay.settings.datastore import AudioSettings
 from sonoplay.web.routes.ui import PlexTvLink, plex_tv_link_from_http
 
 
@@ -86,9 +86,9 @@ def _track_with_media(**media: int) -> PlexTrack:
 def test_track_is_playable_unless_its_known_bitrate_or_sample_rate_exceeds_the_limits(
     media: dict[str, int], playable: bool
 ) -> None:
-    limits = SimpleNamespace(audio_transcode_threshold_kbps=2000, audio_transcode_max_sample_rate_hz=48000)
+    limits = AudioSettings(bitrate_kbps=2000, sample_rate_hz=48000)
 
-    with patch("sonoplay.plex.play_queue.settings", limits):
+    with patch("sonoplay.plex.play_queue.settings.datastore.get_audio_settings", return_value=limits):
         assert make_play_queue().is_track_playable(_track_with_media(**media)) is playable
 
 

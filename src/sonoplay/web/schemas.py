@@ -1,20 +1,29 @@
 from datetime import datetime
-from typing import Annotated, Literal, NotRequired, TypedDict
+from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    StringConstraints,
+    model_serializer,
+)
 
 from sonoplay.core.ids import DeviceId, DeviceIdField, PinId
 from sonoplay.core.serialization import is_none
-from sonoplay.dlna.virtual.devices import VirtualDeviceSummaryDict
+from sonoplay.dlna.virtual.devices import VirtualDeviceSummary
 from sonoplay.dlna.virtual.registry import (
-    PhysicalDeviceSnapshotDict,
+    PhysicalDeviceSnapshot,
     RenameVirtualDevice,
     ReplaceVirtualDeviceMembers,
     VirtualDeviceUpdate,
 )
-from sonoplay.plex.now_playing import NowPlayingTrackDict
-from sonoplay.plex.server import PlexClientInfoDict
-from sonoplay.settings.datastore import JsonObject, StoredAudioSettingsDict, StoredOnboardingDict
+from sonoplay.plex.now_playing import NowPlayingTrack
+from sonoplay.plex.pin_login import PlexTvPin
+from sonoplay.plex.server import PlexClientInfo
+from sonoplay.settings.datastore import AudioSettings, DeviceStatus, JsonObject, Onboarding, StoredTime
 
 FROZEN = ConfigDict(frozen=True)
 
@@ -56,15 +65,9 @@ class OnboardingStateUpdate(BaseModel):
     completed: bool | None = None
     steps: JsonObject | None = None
 
-    def changes(self, now: datetime) -> StoredOnboardingDict:
-        changes = StoredOnboardingDict()
-        if self.completed is not None:
-            changes["completed"] = self.completed
-        if self.completed:
-            changes["completed_at"] = now.isoformat()
-        if self.steps is not None:
-            changes["steps"] = self.steps
-        return changes
+    def applied_to(self, current: Onboarding, now: datetime) -> Onboarding:
+        updated = current.model_copy(update=self.model_dump(exclude_none=True))
+        return updated.model_copy(update={"completed_at": now}) if self.completed else updated
 
 
 class AudioSettingsUpdate(BaseModel):
@@ -73,13 +76,10 @@ class AudioSettingsUpdate(BaseModel):
     bitrate_kbps: BitrateLimit | None = None
     sample_rate_hz: SampleRateLimit | None = None
 
-    def changes(self) -> StoredAudioSettingsDict:
-        changes = StoredAudioSettingsDict()
-        if self.bitrate_kbps is not None:
-            changes["bitrate_kbps"] = self.bitrate_kbps or None
-        if self.sample_rate_hz is not None:
-            changes["sample_rate_hz"] = self.sample_rate_hz or None
-        return changes
+    def applied_to(self, current: AudioSettings) -> AudioSettings:
+        return AudioSettings.model_validate(
+            {**current.model_dump(exclude_unset=True), **self.model_dump(exclude_none=True)}
+        )
 
 
 class DeviceCounts(BaseModel):
@@ -106,15 +106,19 @@ class DisconnectResponse(BaseModel):
     devices_unlinked: int
 
 
-class VirtualDevicesResponseDict(TypedDict):
-    virtual_devices: list[VirtualDeviceSummaryDict]
-    physical_devices: list[PhysicalDeviceSnapshotDict]
+class VirtualDevicesResponse(BaseModel):
+    model_config = FROZEN
+
+    virtual_devices: tuple[VirtualDeviceSummary, ...]
+    physical_devices: tuple[PhysicalDeviceSnapshot, ...]
 
 
-class OnboardingApiResponseDict(TypedDict):
+class OnboardingApiResponse(BaseModel):
+    model_config = FROZEN
+
     enabled: bool
     completed: bool
-    completed_at: str | None
+    completed_at: StoredTime | None
     steps: JsonObject
     eligible: bool
     stored_device_count: int
@@ -122,49 +126,87 @@ class OnboardingApiResponseDict(TypedDict):
     virtual_device_count: int
 
 
-class AudioPresetItemDict(TypedDict):
+class AudioPreset(BaseModel):
+    model_config = FROZEN
+
     value: int
     label: str
     description: str
 
 
-class AudioPresetsDict(TypedDict):
-    bitrate: list[AudioPresetItemDict]
-    sample_rate: list[AudioPresetItemDict]
+class AudioPresets(BaseModel):
+    model_config = FROZEN
+
+    bitrate: tuple[AudioPreset, ...]
+    sample_rate: tuple[AudioPreset, ...]
 
 
-class AudioSettingsResponseDict(TypedDict):
+AUDIO_SLIDER_PRESETS = AudioPresets(
+    bitrate=(
+        AudioPreset(value=0, label="Disabled", description="No bitrate limit"),
+        AudioPreset(value=320, label="320 kbps", description="High-quality MP3"),
+        AudioPreset(value=500, label="500 kbps", description="Safe for all DLNA"),
+        AudioPreset(value=1000, label="1000 kbps", description="High-res lossy"),
+        AudioPreset(value=1500, label="1500 kbps", description="CD quality safe (default)"),
+        AudioPreset(value=3000, label="3000 kbps", description="Hi-Res audio"),
+        AudioPreset(value=5000, label="5000 kbps", description="Studio quality"),
+    ),
+    sample_rate=(
+        AudioPreset(value=0, label="Disabled", description="No sample rate limit"),
+        AudioPreset(value=44100, label="44.1 kHz", description="CD quality"),
+        AudioPreset(value=48000, label="48 kHz", description="Sonos max (default)"),
+        AudioPreset(value=96000, label="96 kHz", description="Hi-Res"),
+        AudioPreset(value=192000, label="192 kHz", description="Studio quality"),
+    ),
+)
+
+
+class AudioSettingsResponse(BaseModel):
+    model_config = FROZEN
+
     bitrate_kbps: int | None
     sample_rate_hz: int | None
-    presets: AudioPresetsDict
+    presets: AudioPresets = AUDIO_SLIDER_PRESETS
 
 
-class AudioSettingsUpdateResponseDict(TypedDict):
-    success: bool
+class AudioSettingsUpdateResponse(BaseModel):
+    model_config = FROZEN
+
+    success: bool = True
     bitrate_kbps: int | None
     sample_rate_hz: int | None
 
 
-class ApiDeviceEntryDict(TypedDict):
-    uuid: str
+class ApiDeviceEntry(BaseModel):
+    model_config = FROZEN
+
+    uuid: DeviceId
     name: str
     ip: str
     model: str
     binded: bool
-    status: str
+    status: DeviceStatus
     play_count: int
     play_duration_ms: int
     current_session_ms: int
     elapsed_ms: int
-    current_track: NowPlayingTrackDict | None
-    artwork_urls: list[str]
-    plex_client: PlexClientInfoDict | None
-    pin: NotRequired[str]
-    pin_id: NotRequired[PinId]
+    current_track: NowPlayingTrack | None
+    artwork_urls: tuple[str, ...]
+    plex_client: PlexClientInfo | None
+    link_pin: PlexTvPin | None = Field(exclude=True)
+
+    @model_serializer(mode="wrap")
+    def _with_link_pin(self, handler: SerializerFunctionWrapHandler) -> JsonObject:
+        entry: JsonObject = handler(self)
+        if self.link_pin is None:
+            return entry
+        return {**entry, "pin": self.link_pin.code, "pin_id": self.link_pin.id}
 
 
-class ApiDevicesResponseDict(TypedDict):
-    devices: list[ApiDeviceEntryDict]
+class ApiDevicesResponse(BaseModel):
+    model_config = FROZEN
+
+    devices: tuple[ApiDeviceEntry, ...]
     total_devices: int
 
 
@@ -182,12 +224,6 @@ class UnknownMemberDetail(BaseModel):
     member_uuid: DeviceId
 
 
-class PlexStatusResponse(BaseModel):
-    model_config = FROZEN
-
-    connected: bool
-
-
 class LinkStatusResponse(BaseModel):
     model_config = FROZEN
 
@@ -195,3 +231,9 @@ class LinkStatusResponse(BaseModel):
     pin: str | None = Field(None, exclude_if=is_none)
     pin_id: PinId | None = Field(None, exclude_if=is_none)
     message: str | None = Field(None, exclude_if=is_none)
+
+
+class PlexStatusResponse(BaseModel):
+    model_config = FROZEN
+
+    connected: bool

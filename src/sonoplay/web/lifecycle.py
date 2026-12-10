@@ -9,7 +9,7 @@ from fastapi import Request
 
 from sonoplay.core.host_ip import host_ip_source
 from sonoplay.core.http import close_http_session, http_session, open_http_session
-from sonoplay.core.ids import LocationUrl
+from sonoplay.core.ids import DeviceId, LocationUrl
 from sonoplay.core.logging import apply_log_level
 from sonoplay.core.tasks import cancel_background_tasks, spawn
 from sonoplay.dlna.discover import DlnaDiscover
@@ -104,7 +104,7 @@ async def on_new_dlna_device(location_url: LocationUrl) -> None:
     _gdm_by_uuid[device.uuid] = gdm
 
 
-_gdm_by_uuid: dict[str, PlexGDM] = {}
+_gdm_by_uuid: dict[DeviceId, PlexGDM] = {}
 _LOCATION_PROBE_TIMEOUT = aiohttp.ClientTimeout(total=3)
 
 
@@ -127,19 +127,15 @@ async def guess_host_ip(request: Request) -> None:
         spawn(adapter.update_plex_tv_connection(), name=f"plex.tv connection {device.name}")
 
 
-def apply_stored_audio_settings() -> None:
+def log_audio_settings() -> None:
     stored = settings.datastore.get_audio_settings()
-    object.__setattr__(settings, "audio_transcode_threshold_kbps", stored["bitrate_kbps"] or None)
-    object.__setattr__(settings, "audio_transcode_max_sample_rate_hz", stored["sample_rate_hz"] or None)
-    logger.info(
-        "audio settings loaded: bitrate=%s kbps, sample_rate=%s Hz", stored["bitrate_kbps"], stored["sample_rate_hz"]
-    )
+    logger.info("audio settings loaded: bitrate=%s kbps, sample_rate=%s Hz", stored.bitrate_kbps, stored.sample_rate_hz)
 
 
 async def on_startup() -> None:
     apply_log_level(settings.log_level)
     logging.getLogger("uvicorn.access").addFilter(SuppressNoisyHTTPLogsFilter())
-    apply_stored_audio_settings()
+    log_audio_settings()
     timeout = aiohttp.ClientTimeout(total=settings.http_timeout_default, connect=settings.http_timeout_connect)
     open_http_session(timeout)
     host_ip_source.current()

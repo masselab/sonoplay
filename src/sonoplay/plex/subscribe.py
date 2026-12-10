@@ -63,9 +63,9 @@ def format_timeline_state(state: TimelineState) -> str:
 
 
 class SubscribeManager:
-    subscribers: dict[str, list["Subscriber"]] = {}
+    subscribers: dict[DeviceId, list["Subscriber"]] = {}
     running: bool = True
-    last_server_notify_state: dict[str, PlexPlayState] = {}
+    last_server_notify_state: dict[DeviceId, PlexPlayState] = {}
     _cleanup_task: asyncio.Task[None] | None = None
 
     @property
@@ -89,7 +89,7 @@ class SubscribeManager:
 
     def _stop_idle_dlna_subscription(
         self,
-        target_uuid: str,
+        target_uuid: DeviceId,
         device: DlnaDevice | VirtualDlnaDevice | None = None,
     ) -> None:
         if self.subscribers.get(target_uuid):
@@ -254,7 +254,7 @@ class SubscribeManager:
         )
         self._stop_idle_dlna_subscription(device.uuid, device=device)
 
-    def _let_next_session_report_first_stopped(self, device_uuid: str) -> None:
+    def _let_next_session_report_first_stopped(self, device_uuid: DeviceId) -> None:
         self.last_server_notify_state.pop(device_uuid, None)
 
     @staticmethod
